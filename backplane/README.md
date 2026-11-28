@@ -131,6 +131,16 @@ ack     = yes          ; ACK pulse after the code was read: yes = bus ACK line,
   then not passed to the PDP-1 directly - it only starts the read. The PDP-1
   sees flag 1 when the simulator has put the key into the typewriter, so
   `tyi` never reads an old character. The other flags pass as before.
+- `ackmode = level` (with `attn = pfN`): a 4-phase handshake with the
+  keyboard - ACK goes on after the read and stays on until the keyboard takes
+  its strobe back, then goes off. For controllers that poll the ACK line.
+- A `feed = tyi` device is only read when the program has taken the last key
+  (flag 1 cleared, at most one key per 30 ms). Until then keys wait in the
+  device's own buffer instead of getting lost in the typewriter.
+- `readymode = busy` for outputs: wait until the READY line (BUSY) is off,
+  then a short strobe; the device raises BUSY itself, like a printer port.
+  The default 4-phase mode waits for READY after the strobe and misses a
+  BUSY pulse that is over before it looks.
 - The telnet typewriter, mirrors and feeds all work at the same time. Several
   mirrors (e.g. printer and a display) are fine.
 - `mirror_tyo = yes` in `[backplane]` additionally sends raw IO/AC to device 03,

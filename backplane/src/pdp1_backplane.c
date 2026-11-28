@@ -513,10 +513,22 @@ typedef struct {
 	int builtin;		// number of a simulator device: only as a mirror
 	int ucase;		// ASCII conversion: FIO-DEC case shift state
 	int feed_seq;		// feed: sequence number of the pending read, 0 = none
-	int feed_ask;		// feed: ATTN seen, read the device
+	int feed_ask;		// feed: FA_* - what feed_service() has to do
+	int ackmode;		// ACK_PULSE or ACK_LEVEL
+	int readymode;		// READY_4PHASE or READY_BUSY
+	int ack_held;		// ACK_LEVEL: ACK is on, waiting for ATTN to drop
+	u64 ack_deadline;	// ... at most until then
+	u64 feed_last;		// when the last key went into the typewriter
+	u64 feed_since;		// when the current key started waiting for tyi
 } DevCfg;
 
 enum { MIRROR_NONE = 0, MIRROR_TYO, MIRROR_PUNCH };
+enum { ACK_PULSE = 0, ACK_LEVEL };
+enum { READY_4PHASE = 0, READY_BUSY };
+enum { FA_NONE = 0, FA_READ, FA_PULSE, FA_ACKON, FA_ACKOFF };
+#define ACK_HOLD_US 1000000	/* ACK_LEVEL: give up waiting for ATTN to drop */
+#define FEED_GAP_US 30000	/* feed = tyi: keys at most this fast (typewriter paces 25 ms) */
+#define FEED_WAIT_US 1000000	/* ... and fetch anyway if flag 1 is not cleared */
 enum { FEED_NONE = 0, FEED_TYI };
 enum { FMT_FIODEC = 0, FMT_ASCII };
 enum { NL_CRLF = 0, NL_LF, NL_CR };
@@ -777,6 +789,14 @@ loadfile(const char *path)
 			else if(!strcasecmp(v, "lf")) d->newline = NL_LF;
 			else if(!strcasecmp(v, "cr")) d->newline = NL_CR;
 			else fprintf(stderr, "%s:%d: newline must be crlf, lf or cr\n", path, lineno);
+		} else if(!strcasecmp(k, "ackmode")) {
+			if(!strcasecmp(v, "pulse")) d->ackmode = ACK_PULSE;
+			else if(!strcasecmp(v, "level")) d->ackmode = ACK_LEVEL;
+			else fprintf(stderr, "%s:%d: ackmode must be pulse or level\n", path, lineno);
+		} else if(!strcasecmp(k, "readymode")) {
+			if(!strcasecmp(v, "4phase") || !strcasecmp(v, "handshake")) d->readymode = READY_4PHASE;
+			else if(!strcasecmp(v, "busy")) d->readymode = READY_BUSY;
+			else fprintf(stderr, "%s:%d: readymode must be 4phase or busy\n", path, lineno);
 		} else if(!strcasecmp(k, "bitorder")) {
 			if(!strcasecmp(v, "normal")) d->reversed = 0;
 			else if(!strcasecmp(v, "reversed")) d->reversed = 1;
@@ -819,6 +839,11 @@ loadfile(const char *path)
 			fprintf(stderr, "%s: device %02o: attn = pf%d only works with feed, "
 			        "a program can read the flag itself\n", path, dev, d->attn.pin);
 			d->attn.src = PIN_NONE;
+		}
+		if(d->ackmode == ACK_LEVEL && !(d->feed && d->attn.src == PIN_PF)) {
+			fprintf(stderr, "%s: device %02o: ackmode = level needs feed and "
+			        "attn = pfN, using pulse\n", path, dev);
+			d->ackmode = ACK_PULSE;
 		}
 		if(d->feed && !d->attn.src)
 			fprintf(stderr, "%s: device %02o: feed needs an attn line, "
@@ -875,7 +900,7 @@ config_print(void)
 	for(i = 0; i < 64; i++) {
 		DevCfg *d = &devcfg[i];
 		if(!d->used) continue;
-		fprintf(stderr, "  %02o %-6s handshake=%s%s%s%s%s ready=%s attn=%s timeout=%d sbs=%d setup=%d strobe=%d acktime=%d  %s\n",
+		fprintf(stderr, "  %02o %-6s handshake=%s%s%s%s%s ready=%s attn=%s timeout=%d sbs=%d setup=%d strobe=%d acktime=%d%s%s  %s\n",
 		        i, d->type == DEV_INPUT ? "input" : "output",
 		        d->handshake ? "yes" : "no",
 		        !d->ack ? "" : d->ackpin.src == PIN_MCP ? " ack=mcp" :
@@ -887,7 +912,9 @@ config_print(void)
 		        d->ready.src == PIN_MCP ? "mcp" : d->ready.src == PIN_GPIO ? "gpio" : "none",
 		        d->attn.src == PIN_MCP ? "mcp" : d->attn.src == PIN_GPIO ? "gpio" :
 		        d->attn.src == PIN_PF ? "pf" : "none",
-		        d->timeout_ms, d->sbs, d->setup_us, d->strobe_us, d->ack_us, d->name);
+		        d->timeout_ms, d->sbs, d->setup_us, d->strobe_us, d->ack_us,
+		        d->ackmode == ACK_LEVEL ? " ackmode=level" : "",
+		        d->readymode == READY_BUSY ? " readymode=busy" : "", d->name);
 	}
 }
 
@@ -968,7 +995,8 @@ config_send(PDP1 *pdp)
 			cfgpacket(pdp, i, ESP32_CFG_ACK, d->ackpin.src, d->ackpin.chip,
 			          d->ackpin.pin, d->ackpin.high);
 		cfgpacket(pdp, i, ESP32_CFG_PARAM, d->timeout_ms & 0xFF, d->timeout_ms >> 8,
-		          d->sbs < 0 ? 0xFF : d->sbs, 0);
+		          d->sbs < 0 ? 0xFF : d->sbs,
+		          d->readymode == READY_BUSY ? ESP32_PARAM_BUSY : 0);
 	}
 	cfgpacket(pdp, 0, ESP32_CFG_COMMIT, 0, 0, 0, 0);
 	fprintf(stderr, "backplane: device table sent to ESP32\n");
@@ -1116,6 +1144,18 @@ pdp1_backplane_punch(PDP1 *pdp, int line)
 
 /* ACK pulse for a device: its own ACK line, or the bus ACK line */
 static void
+device_ack_ctl(PDP1 *pdp, int dev, int bits)
+{
+	uint8_t packet[ESP32_PACKET_SIZE];
+
+	memset(packet, 0, sizeof(packet));
+	packet[0] = ESP32_CTRL;
+	packet[1] = bits;
+	packet[2] = dev & 0x3F;
+	esp32_send(pdp, packet);
+}
+
+static void
 device_ack(PDP1 *pdp, int dev)
 {
 	uint8_t packet[ESP32_PACKET_SIZE];
@@ -1161,13 +1201,17 @@ pf_attn(Word pf)
 	int i;
 
 	last = pf;
-	if(rising)
-		for(i = 0; i < 64; i++) {
-			DevCfg *d = &devcfg[i];
-			if(d->used && d->feed && d->attn.src == PIN_PF &&
-			   (rising & pfbit(d->attn.pin)))
-				d->feed_ask = 1;
-		}
+	for(i = 0; i < 64; i++) {
+		DevCfg *d = &devcfg[i];
+		if(!d->used || !d->feed || d->attn.src != PIN_PF)
+			continue;
+		if(d->ack_held) {
+			// 4-phase: the device took its strobe back -> release ACK
+			if(!(pf & pfbit(d->attn.pin)))
+				d->feed_ask = FA_ACKOFF;
+		} else if(rising & pfbit(d->attn.pin))
+			d->feed_ask = FA_READ;
+	}
 	return mask;
 }
 
@@ -1180,7 +1224,7 @@ feed_frame(PDP1 *pdp, int dev, int st, Word value, int seq)
 	if(!d->used || !d->feed)
 		return 0;
 	if(st & ESP32_ST_ATTN) {
-		d->feed_ask = 1;	// read it from feed_service(), not from here
+		d->feed_ask = FA_READ;	// read it from feed_service(), not from here
 		return 0;		// iot 77 still sees ATTN
 	}
 	if(!(st & ESP32_ST_DATA) || seq == 0 || seq != d->feed_seq)
@@ -1192,8 +1236,9 @@ feed_frame(PDP1 *pdp, int dev, int st, Word value, int seq)
 		typtelnet_inject('a', value & 0177);
 	else
 		typtelnet_inject('f', value & 077);
-	if(d->ack)
-		d->feed_ask = 2;	// ACK pulse, also from feed_service()
+	d->feed_last = now_us();
+	if(d->ack)		// ACK, also from feed_service()
+		d->feed_ask = d->ackmode == ACK_LEVEL ? FA_ACKON : FA_PULSE;
 	return 1;
 }
 
@@ -1206,14 +1251,46 @@ feed_service(PDP1 *pdp)
 
 	for(i = 0; i < 64; i++) {
 		DevCfg *d = &devcfg[i];
-		if(!d->used || !d->feed || !d->feed_ask)
+		if(!d->used || !d->feed)
 			continue;
-		if(d->feed_ask == 2) {
-			d->feed_ask = 0;
+		if(d->ack_held && d->feed_ask == FA_NONE && now_us() > d->ack_deadline) {
+			fprintf(stderr, "backplane: device %02o did not take its strobe "
+			        "back, ACK released\n", i);
+			d->feed_ask = FA_ACKOFF;
+		}
+		switch(d->feed_ask) {
+		case FA_NONE:
+			continue;
+		case FA_PULSE:
+			d->feed_ask = FA_NONE;
 			device_ack(pdp, i);
 			continue;
+		case FA_ACKON:		// ACK stays on until the strobe drops
+			d->feed_ask = FA_NONE;
+			d->ack_held = 1;
+			d->ack_deadline = now_us() + ACK_HOLD_US;
+			device_ack_ctl(pdp, i, ESP32_CTRL_ACKON);
+			continue;
+		case FA_ACKOFF:
+			d->feed_ask = FA_NONE;
+			d->ack_held = 0;
+			device_ack_ctl(pdp, i, ESP32_CTRL_ACKOFF);
+			continue;
 		}
-		d->feed_ask = 0;
+		// FA_READ: fetch the next key only when the program has taken the
+		// last one (flag 1 cleared). Until then it waits in the device's own
+		// buffer instead of getting lost in the typewriter.
+		if(d->feed == FEED_TYI) {
+			u64 t = now_us();
+			if(!d->feed_since)
+				d->feed_since = t;
+			if(t < d->feed_last + FEED_GAP_US)
+				continue;
+			if((pdp->pf & 040) && t < d->feed_since + FEED_WAIT_US)
+				continue;
+			d->feed_since = 0;
+		}
+		d->feed_ask = FA_NONE;
 		memset(request, 0, sizeof(request));
 		request[0] = (i & 0x3F) | ESP32_DIR_INPUT;
 		request[7] = d->feed_seq = nextseq();

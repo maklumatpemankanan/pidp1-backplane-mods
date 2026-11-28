@@ -30,7 +30,9 @@ struct DeviceConfig {
   uint16_t setup_us;     // data on the bus this long before CS (0 = at once)
   uint16_t strobe_us;    // CS stays on at least this long (0 = default)
   uint16_t ack_us;       // ACK pulse length (0 = 20 us)
+  uint8_t  flags;        // PARAM_BUSY: READY is a BUSY line (printer style)
 };
+#define PARAM_BUSY 0x01
 
 
 /*
@@ -256,6 +258,7 @@ void table_clear() {
     dev_table[i].setup_us = 0;
     dev_table[i].strobe_us = 0;
     dev_table[i].ack_us = 0;
+    dev_table[i].flags = 0;
   }
 }
 
@@ -271,6 +274,7 @@ DeviceConfig* table_entry(uint8_t dev) {
     c->setup_us = 0;
     c->strobe_us = 0;
     c->ack_us = 0;
+    c->flags = 0;
   }
   return c;
 }
@@ -280,11 +284,12 @@ void table_print(const char* from) {
   for(int i = 0; i < 64; i++) {
     const DeviceConfig* c = &dev_table[i];
     if(c->dev == 0xFF) continue;
-    Serial.printf("  device %02o ready=%s attn=%s ack=%s timeout=%dms sbs=%d setup=%dus strobe=%dus ack=%dus\n", c->dev,
+    Serial.printf("  device %02o ready=%s attn=%s ack=%s timeout=%dms sbs=%d setup=%dus strobe=%dus ack=%dus%s\n", c->dev,
                   c->ready.src == PIN_MCP ? "mcp" : c->ready.src == PIN_GPIO ? "gpio" : "none",
                   c->attn.src == PIN_MCP ? "mcp" : c->attn.src == PIN_GPIO ? "gpio" : "none",
                   c->ack.src == PIN_MCP ? "mcp" : c->ack.src == PIN_GPIO ? "gpio" : "bus",
-                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs, c->setup_us, c->strobe_us, c->ack_us ? c->ack_us : 20);
+                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs, c->setup_us, c->strobe_us, c->ack_us ? c->ack_us : 20,
+                  (c->flags & PARAM_BUSY) ? " busy" : "");
   }
 }
 
@@ -440,6 +445,7 @@ void config_packet(uint8_t* p) {
       c->timeout_ms = p[2] | (p[3] << 8);
       if(c->timeout_ms == 0) c->timeout_ms = 100;
       c->sbs = p[4];
+      c->flags = p[5];
       break;
     case CFG_COMMIT:
       table_print("from pidp1");
@@ -477,6 +483,22 @@ void device_output(uint8_t dev, uint8_t* pkt) {
   uint8_t status = ST_DONE;
   uint32_t t0;
 
+  if(c && c->ready.src && (c->flags & PARAM_BUSY)) {
+    // printer style: wait until the device is not BUSY, then a short
+    // strobe; the device raises BUSY itself while it works
+    if(!wait_pin(c->ready, false, c->timeout_ms)) {
+      status = ST_TIMEOUT;
+      Serial.printf("device %02o: still BUSY after %d ms\n", dev, c->timeout_ms);
+    }
+    if(c->setup_us) wait_us(c->setup_us);
+    set_address(dev, 1);                     // strobe
+    wait_us(c->strobe_us ? c->strobe_us : 20);
+    set_address(dev, 0);
+    if(want_done || c->ready.src)
+      send_device_status(dev, 0, status, !want_done ? c->sbs : NO_SBS, pkt[7]);
+    return;
+  }
+
   if(c && c->setup_us) wait_us(c->setup_us); // let the data settle first
   set_address(dev, 1);                       // CS on
   t0 = micros();
@@ -488,8 +510,11 @@ void device_output(uint8_t dev, uint8_t* pkt) {
   }
   hold_strobe(c, t0);                        // CS at least strobe_us long
   set_address(dev, 0);                       // CS off
-  if(c && c->ready.src && status == ST_DONE)
-    wait_pin(c->ready, false, c->timeout_ms);     // device released READY
+  if(status == ST_TIMEOUT)
+    Serial.printf("device %02o: no READY after %d ms\n", dev, c->timeout_ms);
+  if(c && c->ready.src && status == ST_DONE &&
+     !wait_pin(c->ready, false, c->timeout_ms))   // device released READY
+    Serial.printf("device %02o: READY not released after %d ms\n", dev, c->timeout_ms);
 
   if(want_done || (c && c->ready.src))
     send_device_status(dev, 0, status,
@@ -533,6 +558,12 @@ void control_packet(uint8_t* p) {
     const DeviceConfig* c = device_cfg(p[2] & 0x3F);   // ACK line, else the bus
     if(c && c->ack.src) ack_pulse(c->ack, c->ack_us);
     else bus_ack_pulse(c ? c->ack_us : 0);
+  }
+  if(control_bits & (0x04 | 0x08)) {   // v2: ACK of a device as a level
+    bool on = control_bits & 0x04;     // (4-phase handshake), 0x04 on, 0x08 off
+    const DeviceConfig* c = device_cfg(p[2] & 0x3F);
+    if(c && c->ack.src) pin_set(c->ack, on);
+    else mcp2.digitalWrite(8, on ? HIGH : LOW);
   }
 }
 
