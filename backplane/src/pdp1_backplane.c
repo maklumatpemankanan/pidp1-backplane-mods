@@ -527,7 +527,7 @@ enum { ACK_PULSE = 0, ACK_LEVEL };
 enum { READY_4PHASE = 0, READY_BUSY };
 enum { FA_NONE = 0, FA_READ, FA_PULSE, FA_ACKON, FA_ACKOFF };
 #define ACK_HOLD_US 1000000	/* ACK_LEVEL: give up waiting for ATTN to drop */
-#define FEED_GAP_US 30000	/* feed = tyi: keys at most this fast (typewriter paces 25 ms) */
+#define FEED_GAP_US 26000	/* feed = tyi: keys at most this fast (typewriter paces 25 ms) */
 #define FEED_WAIT_US 1000000	/* ... and fetch anyway if flag 1 is not cleared */
 enum { FEED_NONE = 0, FEED_TYI };
 enum { FMT_FIODEC = 0, FMT_ASCII };

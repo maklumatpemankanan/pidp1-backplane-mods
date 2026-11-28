@@ -135,7 +135,7 @@ ack     = yes          ; ACK pulse after the code was read: yes = bus ACK line,
   keyboard - ACK goes on after the read and stays on until the keyboard takes
   its strobe back, then goes off. For controllers that poll the ACK line.
 - A `feed = tyi` device is only read when the program has taken the last key
-  (flag 1 cleared, at most one key per 30 ms). Until then keys wait in the
+  (flag 1 cleared, at most one key per 26 ms - the typewriter takes one per 25 ms). Until then keys wait in the
   device's own buffer instead of getting lost in the typewriter.
 - `readymode = busy` for outputs: wait until the READY line (BUSY) is off,
   then a short strobe; the device raises BUSY itself, like a printer port.

@@ -1178,6 +1178,11 @@ void connectToPDP1() {
   digitalWrite(LED_PDP, HIGH);
   Serial.println("Connected to PDP-1!");
 
+  // v2: send small packets at once. With Nagle's algorithm on, an answer
+  // right after an ACK byte waited for the PC's delayed TCP ACK, up to
+  // 40 ms per packet - a keyboard got slow when typing fast.
+  client.setNoDelay(true);
+
   // v1e: nach dem Verbinden einmal die aktuellen Programmflags melden,
   // sonst kennt die PDP-1 sie erst bei der naechsten Aenderung.
   // Die SPI-Task liest Port B und schickt das PF-Paket (Device 63).
