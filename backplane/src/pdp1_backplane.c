@@ -660,6 +660,7 @@ loadfile(const char *path)
 			d->sbs = -1;
 			// the simulator handles this IOT itself; the backplane device
 			// with this number (its CS line) can only get a copy (mirror)
+			// or feed a built-in device (feed), e.g. a keyboard on CS 04
 			d->builtin = is_builtin(dev);
 			from_files = 1;
 			continue;
@@ -754,9 +755,10 @@ loadfile(const char *path)
 			fprintf(stderr, "%s: device %02o: feed needs type = input\n", path, dev);
 			d->feed = FEED_NONE;
 		}
-		if(d->builtin && !d->mirror) {
+		if(d->builtin && !d->mirror && !d->feed) {
 			fprintf(stderr, "%s: device %02o is used by the simulator; on the backplane "
-			        "it can only be a mirror (mirror = tyo or punch), ignored\n", path, dev);
+			        "it can only be a mirror (mirror = tyo|punch) or a feed (feed = tyi), "
+			        "ignored\n", path, dev);
 			memset(d, 0, sizeof(*d));
 			continue;
 		}

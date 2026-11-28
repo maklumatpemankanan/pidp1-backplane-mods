@@ -67,10 +67,11 @@ format    = fiodec        ; fiodec | ascii, for mirror and feed
 - The files are read at start and **reloaded within a second whenever one
   changes**. The READY/ATTN lines, timeouts and break channels are sent to the
   ESP32 (firmware v2) on connect and after every reload - no reflashing.
-- Device codes the simulator uses itself (e.g. 03 tyo, 07 display) are only
-  allowed with `mirror`: the card on that CS line then gets a copy, e.g. a
-  printer on CS 03 with `mirror = tyo`. Otherwise they are refused with a
-  message. A mirror on 03 replaces the raw copy of `mirror_tyo`. Errors name file and line. The simulator prints the
+- Device codes the simulator uses itself (e.g. 03 tyo, 04 tyi) are only
+  allowed with `mirror` or `feed`, the number is then just the CS line: e.g. a
+  printer on CS 03 with `mirror = tyo`, a keyboard on CS 04 with
+  `feed = tyi`. Otherwise they are refused with a message. A mirror on 03
+  replaces the raw copy of `mirror_tyo`. Errors name file and line. The simulator prints the
   loaded table on its console: `screen -r pidp1` (leave with Ctrl-A D).
 - No `*.ini` file at all: devices 12 (output) and 13 (input, ACK) are the
   defaults and the firmware uses its built-in table `device_config[]`.
