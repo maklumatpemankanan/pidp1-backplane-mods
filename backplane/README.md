@@ -33,6 +33,27 @@ For a quick rebuild after editing the backplane code:
 
 Packet format: see `src/pdp1_backplane.h`.
 
+How the PDP-1 side handles the connection:
+
+- The ESP32 answers **every** packet (output, input request, control) with
+  one ACK byte `0xAA`. All bytes inside ESP32 packets are <= 0x3F, so ACKs and
+  packets are always told apart, whatever order they arrive in.
+- No waiting for the ACK after each IOT: up to 8 packets may be unacknowledged
+  (the ESP32 ring buffer holds 10). Only when that window is full does the
+  simulator wait, at most 100 ms.
+- `iot 13` waits up to 50 ms for the input value.
+- The connection stays up while POWER is off; the program flags keep the
+  backplane's last reported state instead of a random power-clear value.
+
+## Firmware
+
+`firmware/esp32_pdp1_backplane_v1e.ino` is v1d with two optional improvements;
+v1d keeps working with this simulator code:
+
+- the SPI task no longer blocks 10 ms on the interrupt semaphore before it looks
+  at packets from the PDP-1 (faster `iot 13`, lower latency per packet)
+- after (re)connecting, the backplane reports its current program flags once
+
 ## Files
 
 - `src/pdp1_backplane.c`, `src/pdp1_backplane.h` – backplane driver, copied into
