@@ -454,7 +454,7 @@ pdp1_esp32_cleanup(PDP1 *pdp)
 static const char*
 default_dir(void)
 {
-	static char dir[1024];
+	static char dir[1100];
 	char exe[1024];
 	ssize_t n;
 	int i;
@@ -498,6 +498,8 @@ typedef struct {
 	int feed;		// FEED_*: input goes into a built-in device
 	int format;		// FMT_FIODEC or FMT_ASCII
 	int newline;		// NL_*, ASCII only
+	int reversed;		// bitorder = reversed: mirror the 18 bit word
+	int builtin;		// number of a simulator device: only as a mirror
 	int ucase;		// ASCII conversion: FIO-DEC case shift state
 	int feed_seq;		// feed: sequence number of the pending read, 0 = none
 	int feed_ask;		// feed: ATTN seen, read the device
@@ -642,9 +644,9 @@ loadfile(const char *path)
 				        path, lineno, p);
 				continue;
 			}
-			if(is_builtin(dev)) {
-				fprintf(stderr, "%s:%d: device %02o is used by the simulator, ignored\n",
-				        path, lineno, dev);
+			if(dev == 077) {
+				fprintf(stderr, "%s:%d: device 77 is the status IOT, ignored\n",
+				        path, lineno);
 				continue;
 			}
 			d = &devcfg[dev];
@@ -656,6 +658,9 @@ loadfile(const char *path)
 			d->handshake = 1;
 			d->timeout_ms = 100;
 			d->sbs = -1;
+			// the simulator handles this IOT itself; the backplane device
+			// with this number (its CS line) can only get a copy (mirror)
+			d->builtin = is_builtin(dev);
 			from_files = 1;
 			continue;
 		}
@@ -722,6 +727,10 @@ loadfile(const char *path)
 			else if(!strcasecmp(v, "lf")) d->newline = NL_LF;
 			else if(!strcasecmp(v, "cr")) d->newline = NL_CR;
 			else fprintf(stderr, "%s:%d: newline must be crlf, lf or cr\n", path, lineno);
+		} else if(!strcasecmp(k, "bitorder")) {
+			if(!strcasecmp(v, "normal")) d->reversed = 0;
+			else if(!strcasecmp(v, "reversed")) d->reversed = 1;
+			else fprintf(stderr, "%s:%d: bitorder must be normal or reversed\n", path, lineno);
 		} else if(!strcasecmp(k, "sbs")) {
 			if(!strcasecmp(v, "none"))
 				d->sbs = -1;
@@ -744,6 +753,12 @@ loadfile(const char *path)
 		if(d->feed && d->type != DEV_INPUT) {
 			fprintf(stderr, "%s: device %02o: feed needs type = input\n", path, dev);
 			d->feed = FEED_NONE;
+		}
+		if(d->builtin && !d->mirror) {
+			fprintf(stderr, "%s: device %02o is used by the simulator; on the backplane "
+			        "it can only be a mirror (mirror = tyo or punch), ignored\n", path, dev);
+			memset(d, 0, sizeof(*d));
+			continue;
 		}
 		if(d->feed && !d->attn.src)
 			fprintf(stderr, "%s: device %02o: feed needs an attn line, "
@@ -805,7 +820,8 @@ config_print(void)
 		        d->handshake ? "yes" : "no", d->ack ? " ack" : "",
 		        d->mirror == MIRROR_TYO ? " mirror=tyo" : d->mirror == MIRROR_PUNCH ? " mirror=punch" : "",
 		        d->feed == FEED_TYI ? " feed=tyi" : "",
-		        d->format == FMT_ASCII ? " ascii" : "",
+		        d->format == FMT_ASCII ? (d->reversed ? " ascii reversed" : " ascii")
+		                               : (d->reversed ? " reversed" : ""),
 		        d->ready.src == PIN_MCP ? "mcp" : d->ready.src == PIN_GPIO ? "gpio" : "none",
 		        d->attn.src == PIN_MCP ? "mcp" : d->attn.src == PIN_GPIO ? "gpio" : "none",
 		        d->timeout_ms, d->sbs, d->name);
@@ -911,7 +927,7 @@ pdp1_backplane_iot(PDP1 *pdp, int pulse, int dev, int nac)
 			IO = pdp1_esp32_status(pdp, AC & 077);
 		return 1;
 	}
-	if(dev < 0 || dev > 076 || !devcfg[dev].used)
+	if(dev < 0 || dev > 076 || !devcfg[dev].used || devcfg[dev].builtin)
 		return 0;
 	if(!pulse)
 		return 1;
@@ -930,10 +946,24 @@ pdp1_backplane_iot(PDP1 *pdp, int pulse, int dev, int nac)
 	return 1;
 }
 
+/* bit i <-> bit 17-i: for devices whose D0 is wired to IO bit 0 */
+static Word
+reverse18(Word w)
+{
+	Word r = 0;
+	int i;
+	for(i = 0; i < 18; i++)
+		if(w & (1u << i))
+			r |= 1u << (17 - i);
+	return r;
+}
+
 /* send a value (instead of IO/AC) to an output device, no waiting */
 static void
 send_value(PDP1 *pdp, int dev, Word value)
 {
+	if(devcfg[dev].reversed)
+		value = reverse18(value);
 	uint8_t packet[ESP32_PACKET_SIZE];
 
 	memset(packet, 0, sizeof(packet));
@@ -988,8 +1018,10 @@ pdp1_backplane_tyo(PDP1 *pdp, int c)
 {
 	int i;
 
-	if(mirror_tyo)
-		pdp1_esp32_output(pdp, 003, 0);		// raw IO + AC, as always
+	// raw IO + AC to device 03, as in the first version - unless device 03
+	// is configured as a mirror itself, then it gets that instead
+	if(mirror_tyo && !(devcfg[003].used && devcfg[003].mirror))
+		pdp1_esp32_output(pdp, 003, 0);
 	for(i = 0; i < 64; i++)
 		if(devcfg[i].used && devcfg[i].mirror == MIRROR_TYO)
 			mirror_char(pdp, i, &devcfg[i], c);
@@ -1021,6 +1053,8 @@ feed_frame(PDP1 *pdp, int dev, int st, Word value, int seq)
 	if(!(st & ESP32_ST_DATA) || seq == 0 || seq != d->feed_seq)
 		return 0;		// someone else's answer
 	d->feed_seq = 0;
+	if(d->reversed)
+		value = reverse18(value);
 	if(d->format == FMT_ASCII)
 		typtelnet_inject('a', value & 0177);
 	else

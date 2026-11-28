@@ -67,8 +67,10 @@ format    = fiodec        ; fiodec | ascii, for mirror and feed
 - The files are read at start and **reloaded within a second whenever one
   changes**. The READY/ATTN lines, timeouts and break channels are sent to the
   ESP32 (firmware v2) on connect and after every reload - no reflashing.
-- Device codes the simulator uses itself (e.g. 07, the display) are refused
-  with a message. Errors name file and line. The simulator prints the
+- Device codes the simulator uses itself (e.g. 03 tyo, 07 display) are only
+  allowed with `mirror`: the card on that CS line then gets a copy, e.g. a
+  printer on CS 03 with `mirror = tyo`. Otherwise they are refused with a
+  message. A mirror on 03 replaces the raw copy of `mirror_tyo`. Errors name file and line. The simulator prints the
   loaded table on its console: `screen -r pidp1` (leave with Ctrl-A D).
 - No `*.ini` file at all: devices 12 (output) and 13 (input, ACK) are the
   defaults and the firmware uses its built-in table `device_config[]`.
@@ -108,6 +110,10 @@ ack     = yes          ; ACK pulse after the code was read
   replaced as on the telnet typewriter: `·`→`@`, `‾`→`` ` ``, `⊃`→`#`, `∨`→`!`,
   `∧`→`&`, `↑`→`^`, `→`→`\`, `×`→`*`.
 - `mirror = punch`: every line `ppa`/`ppb` punches is also sent (8 bits).
+- `bitorder = reversed` mirrors the 18-bit word for `mirror` and `feed`. By
+  default the lowest data bit (ASCII D0) is on PDP-1 IO bit 17, the rightmost
+  lamp. If a card has D0 on the line of IO bit 0 (the leftmost lamp, the
+  PDP-1 numbers its bits from the left), use `reversed`.
 - `feed = tyi`: when the device raises ATTN, the simulator reads it and
   types the key into the typewriter, exactly like a key on the telnet
   typewriter (port 1041): case shift codes are added for ASCII, the key is
