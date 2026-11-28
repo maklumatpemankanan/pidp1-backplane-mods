@@ -4,12 +4,37 @@
 #include <SPI.h>
 #include <MCP23S17.h> //my own library
 
+// types for the handshake table in the configuration below (v2)
+enum PinSrc : uint8_t { PIN_NONE = 0, PIN_MCP, PIN_GPIO };
+#define ACTIVE_HIGH true
+#define ACTIVE_LOW  false
+#define NO_SBS      0xFF
+
+struct PinRef {
+  PinSrc src;
+  uint8_t chip;        // MCP 0-7
+  uint8_t pin;         // MCP pin 0-15 or GPIO number
+  bool active_high;
+};
+#define NO_PIN                   { PIN_NONE, 0, 0, true }
+#define MCP_PIN(chip, pin, lvl)  { PIN_MCP, (chip), (pin), (lvl) }
+#define GPIO_PIN(gpio, lvl)      { PIN_GPIO, 0, (gpio), (lvl) }
+
+struct DeviceConfig {
+  uint8_t  dev;
+  PinRef   ready;
+  PinRef   attn;
+  uint16_t timeout_ms;
+  uint8_t  sbs;
+};
+
+
 /*
 ***************************************************************
-*                   IOT BACKPLANE FOR PIDP1   v1e             *
+*                   IOT BACKPLANE FOR PIDP1   v2              *
 ***************************************************************
 
-This is the firmware v1e for the IOT-Backplane for the pidp1
+This is the firmware v2 for the IOT-Backplane for the pidp1
 https://obsolescence.dev/pdp1.html from Oscar Vermeulen.
 
 with this Backplane you can connect various Devices to the pidp1-computer
@@ -52,6 +77,51 @@ IPAddress secondaryDNS(8, 8, 4, 4);
 //  insert here the IP-Address of your pidp1 where the backplane-mods runs
 //const char* pdp1_host = "192.168.178.109";  // pidp1 console LAN (white)
 const char* pdp1_host = "192.168.178.187";  // pidp1 virtual console (laptop)
+
+/***************************************************************
+/**              HANDSHAKE CONFIGURATION (v2)                **/
+/***************************************************************
+/*  Devices without an entry work exactly like firmware v1d:
+    data on the bus, CS pulse of 20us, no answer from the device.
+
+    READY  (optional) 4-phase handshake with the device:
+             CS on -> wait until READY is active  (device took the data /
+                                                   input data is valid)
+                   -> read input data
+           CS off -> wait until READY is inactive again
+           If READY does not come within timeout_ms: TIMEOUT.
+           Several devices may share one READY line (only one CS is ever
+           active). A shared line must be open-drain on the devices, with
+           a pull-up on the backplane -> use active low.
+    ATTN   (optional) the device asks for attention by itself, e.g. a key
+           was pressed. Polled every ~1 ms, the active edge is reported.
+    sbs    sequence break channel 0-15 requested on ATTN and on DONE of an
+           IOT without wait bit; NO_SBS = no break.
+
+    Pins:  MCP_PIN(chip, pin, level)  chip 0-7 (7 = optional extra MCP),
+                                      pin 0-15: 0-7 = GPA0-7, 8-15 = GPB0-7
+                                      (same numbering as pinMode/digitalWrite
+                                      of the MCP23S17 library)
+           GPIO_PIN(gpio, level)      a free GPIO of the WT32-ETH01
+           NO_PIN
+           level: ACTIVE_HIGH or ACTIVE_LOW
+           e.g. the unused io_select line: MCP_PIN(2, 9, ACTIVE_LOW)
+
+    Device numbers are the PDP-1 IOT device codes, write them in octal
+    with a leading 0 (014 = iot 14). Device 077 is reserved.
+*/
+
+// extra MCP23S17 with hardware address 7 on the same CS line
+#define USE_MCP7        false
+
+const DeviceConfig device_config[] = {
+//  device  READY line                 ATTN line                  timeout_ms  sbs
+//  { 012,  MCP_PIN(2, 9, ACTIVE_LOW), NO_PIN,                    100,        NO_SBS },
+//  { 015,  MCP_PIN(2, 0, ACTIVE_LOW), MCP_PIN(2, 1, ACTIVE_LOW), 100,        3      },
+
+    { 0xFF, NO_PIN, NO_PIN, 0, NO_SBS }   // end marker - keep as last line
+};
+
 
 /***************************************************************
 /***************************************************************
@@ -129,6 +199,163 @@ MCP23S17 mcp3(MCP_CS_PIN, 3);
 MCP23S17 mcp4(MCP_CS_PIN, 4); 
 MCP23S17 mcp5(MCP_CS_PIN, 5); 
 MCP23S17 mcp6(MCP_CS_PIN, 6); 
+MCP23S17 mcp7(MCP_CS_PIN, 7);   // optional extra MCP (USE_MCP7)
+
+//==============================================================================
+// HANDSHAKE (v2)
+//==============================================================================
+// defined further down
+void set_address(int device, int status);
+uint32_t read_io_value();
+
+// status bits, byte 4 of the answer packet (see pdp1_backplane.h)
+#define ST_DONE     0x01
+#define ST_TIMEOUT  0x02
+#define ST_ATTN     0x04
+#define ST_DATA     0x08
+#define REQ_DONE    0x01   // byte 6 of a PDP-1 packet: IOT waits for DONE
+
+MCP23S17* mcp_chip(uint8_t chip) {
+  switch(chip) {
+    case 0: return &mcp0; case 1: return &mcp1; case 2: return &mcp2;
+    case 3: return &mcp3; case 4: return &mcp4; case 5: return &mcp5;
+    case 6: return &mcp6;
+    case 7: return USE_MCP7 ? &mcp7 : NULL;
+  }
+  return NULL;
+}
+
+const DeviceConfig* device_cfg(uint8_t dev) {
+  for(const DeviceConfig* c = device_config; c->dev != 0xFF; c++)
+    if(c->dev == dev) return c;
+  return NULL;
+}
+
+void pin_init(const PinRef& p) {
+  if(p.src == PIN_MCP) {
+    MCP23S17* m = mcp_chip(p.chip);
+    if(m) m->pinMode(p.pin, MCP23S17_INPUT);
+    else Serial.printf("config error: MCP %d not available\n", p.chip);
+  } else if(p.src == PIN_GPIO) {
+    // GPIO 34-39 have no internal pull-ups: use external resistors there
+    pinMode(p.pin, p.active_high ? INPUT : INPUT_PULLUP);
+  }
+}
+
+// true = line is in its active state
+bool pin_active(const PinRef& p) {
+  bool level = false;
+  if(p.src == PIN_MCP) {
+    MCP23S17* m = mcp_chip(p.chip);
+    if(!m) return false;
+    uint8_t port = m->readPort(p.pin < 8 ? MCP23S17_PORTA : MCP23S17_PORTB);
+    level = (port >> (p.pin & 7)) & 1;
+  } else if(p.src == PIN_GPIO) {
+    level = digitalRead(p.pin);
+  } else {
+    return false;
+  }
+  return level == p.active_high;
+}
+
+// wait until the line is active (want = true) or inactive (want = false);
+// fast polling for the first 2 ms, then 1 ms steps so other tasks can run
+bool wait_pin(const PinRef& p, bool want, uint16_t timeout_ms) {
+  uint32_t t0 = micros();
+  uint32_t timeout_us = (uint32_t)timeout_ms * 1000;
+  while(pin_active(p) != want) {
+    uint32_t dt = micros() - t0;
+    if(dt >= timeout_us) return false;
+    if(dt > 2000) vTaskDelay(1);
+  }
+  return true;
+}
+
+void handshake_init() {
+  for(const DeviceConfig* c = device_config; c->dev != 0xFF; c++) {
+    pin_init(c->ready);
+    pin_init(c->attn);
+    Serial.printf("handshake: device %02o ready=%s attn=%s timeout=%dms sbs=%d\n",
+                  c->dev, c->ready.src ? "yes" : "no", c->attn.src ? "yes" : "no",
+                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs);
+  }
+}
+
+// answer packet to the PDP-1
+void send_device_status(uint8_t dev, uint32_t value, uint8_t status,
+                        uint8_t sbs, uint8_t seq) {
+  PacketData response;
+  memset(response.data, 0, PACKET_SIZE);
+  response.data[0] = dev & 0x3F;
+  response.data[1] = (value >> 12) & 0x3F;
+  response.data[2] = (value >> 6) & 0x3F;
+  response.data[3] = value & 0x3F;
+  response.data[4] = status & 0x3F;
+  response.data[5] = (sbs == NO_SBS) ? 0 : ((sbs & 0x0F) + 1);
+  response.data[7] = seq & 0x3F;
+  response.needsResponse = true;
+  xQueueSend(responseQueue, &response, portMAX_DELAY);
+}
+
+// output device: data is already on the bus
+void device_output(uint8_t dev, uint8_t* pkt) {
+  const DeviceConfig* c = device_cfg(dev);
+  bool want_done = pkt[6] & REQ_DONE;
+  uint8_t status = ST_DONE;
+
+  set_address(dev, 1);                       // CS on
+  if(c && c->ready.src) {
+    if(!wait_pin(c->ready, true, c->timeout_ms))  // device took the data?
+      status = ST_TIMEOUT;
+  } else {
+    delayMicroseconds(20);                   // v1d timing
+  }
+  set_address(dev, 0);                       // CS off
+  if(c && c->ready.src && status == ST_DONE)
+    wait_pin(c->ready, false, c->timeout_ms);     // device released READY
+
+  if(want_done || (c && c->ready.src))
+    send_device_status(dev, 0, status,
+                       (c && !want_done) ? c->sbs : NO_SBS, pkt[7]);
+}
+
+// input device
+void device_input(uint8_t dev, uint8_t* pkt) {
+  const DeviceConfig* c = device_cfg(dev);
+  uint8_t status = ST_DATA | ST_DONE;
+  uint32_t value;
+
+  set_address(dev, 1);                       // CS on
+  if(c && c->ready.src && !wait_pin(c->ready, true, c->timeout_ms))
+    status = ST_DATA | ST_TIMEOUT;           // send what is on the bus anyway
+  value = read_io_value();
+  set_address(dev, 0);                       // CS off
+  if(c && c->ready.src && (status & ST_DONE))
+    wait_pin(c->ready, false, c->timeout_ms);
+
+  send_device_status(dev, value, status,
+                     (c && !(pkt[6] & REQ_DONE)) ? c->sbs : NO_SBS, pkt[7]);
+}
+
+// ATTN lines: report the active edge
+void poll_attn() {
+  static bool last[64];
+  for(const DeviceConfig* c = device_config; c->dev != 0xFF; c++) {
+    if(!c->attn.src) continue;
+    bool a = pin_active(c->attn);
+    if(a && !last[c->dev & 0x3F]) {
+      PacketData response;
+      memset(response.data, 0, PACKET_SIZE);
+      response.data[0] = c->dev & 0x3F;
+      response.data[4] = ST_ATTN;
+      response.data[5] = (c->sbs == NO_SBS) ? 0 : ((c->sbs & 0x0F) + 1);
+      response.needsResponse = true;
+      if(xQueueSend(responseQueue, &response, 0) != pdTRUE)
+        a = false;                           // queue full: try again next time
+    }
+    last[c->dev & 0x3F] = a;
+  }
+}
 
 const uint16_t pdp1_port = 7200;
 
@@ -254,6 +481,16 @@ void mcp_init(){
   mcp5.portMode(MCP23S17_PORTB, 0xFF);
   mcp6.portMode(MCP23S17_PORTA, 0xFF);
   mcp6.portMode(MCP23S17_PORTB, 0xFF);
+
+  // v2: optional extra MCP, all pins as input until configured
+  if(USE_MCP7) {
+    Serial.print("init mcp7");
+    Serial.println(mcp7.begin() ? "ok" : "error");
+    mcp7.portMode(MCP23S17_PORTA, 0x00);
+    mcp7.portMode(MCP23S17_PORTB, 0x00);
+  }
+  // v2: READY/ATTN lines of the handshake table as inputs
+  handshake_init();
 
   //set all pins to LOW for the decoder mcp'S
   mcp3.writePort(MCP23S17_PORTA, 0x00);
@@ -489,23 +726,22 @@ void spiTask(void *parameter) {
         
       }
       else{ 
-        if(is_output){  //read_io-select-pin
-          //output device 
+        if(is_output){
+          //output device: data to the bus, then CS + handshake (v2)
           handleOutputDevice_Core1(device_id, packet.data);  
-          set_address(device_id, 1);  //activate device cs-pin
-          delayMicroseconds(20);  // short wait for device to catch the data
-          set_address(device_id, 0);  //after all operation, deactivate cs-pin
+          device_output(device_id, packet.data);
         }
         else
         {
-          //input device 
-          set_address(device_id, 1);  //activate device cs-pin
-          handleInputDevice_Core1(device_id, packet.data);
-          set_address(device_id, 0);  //after all operation, deactivate cs-pin
+          //input device: CS + handshake, read, answer (v2)
+          device_input(device_id, packet.data);
         }
       }
     }
     
+    // v2: ATTN lines of the devices
+    poll_attn();
+
     // Kurze Yield-Zeit für andere Tasks
     vTaskDelay(1);  // 1ms
   }
@@ -560,34 +796,7 @@ void handlePfDevice_Core1(uint8_t device_id, uint8_t* packet_data) {
 
 }
 
-void handleInputDevice_Core1(uint8_t device_id, uint8_t* packet_data) {
-  // Read device value
-  uint32_t io_value = read_io_value();  // Jetzt tatsächlich von Pins lesen!
-
-  // Response-Paket erstellen
-  PacketData response;
-  memset(response.data, 0, PACKET_SIZE);
-  
-  // Byte 0: Device ID | Direction (input)
-  response.data[0] = device_id & 0x3F;
-  
-  // Bytes 1-3: IO value (18 bits)
-  response.data[1] = (io_value >> 12) & 0x3F;
-  response.data[2] = (io_value >> 6) & 0x3F;
-  response.data[3] = io_value & 0x3F;
-  
-  // Bytes 4-7: Reserved
-  response.data[4] = 0;
-  response.data[5] = 0;
-  response.data[6] = 0;
-  response.data[7] = 0;
-  
-  response.needsResponse = true;
-  
-  // An Ethernet-Task senden
-  xQueueSend(responseQueue, &response, portMAX_DELAY);
-  
-}
+// v2: input devices are handled by device_input()
 
 //==============================================================================
 // CORE 0 TASK: Ethernet/TCP Handling WITH RINGBUFFER

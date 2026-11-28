@@ -14,7 +14,7 @@ index 526420a..966a9db 100644
 +pdp1: main.c panel1.c pdp1.c pdp1_backplane.c dbg.c typtelnet.c audio.c ../common.c ../pollfd.c ../netsvc.c
  	cc -g -O3 -o $@ $^ $(INC) $(LIBS)
 diff --git a/pdp1/main.c b/pdp1/main.c
-index f26a3aa..ac38f79 100644
+index f26a3aa..db06f61 100644
 --- a/pdp1/main.c
 +++ b/pdp1/main.c
 @@ -3,6 +3,7 @@
@@ -83,7 +83,7 @@ index f26a3aa..ac38f79 100644
  		readmem("coremem", memp, memsz);
  
 diff --git a/pdp1/pdp1.c b/pdp1/pdp1.c
-index e32ed76..cc56b70 100644
+index e32ed76..7e7c414 100644
 --- a/pdp1/pdp1.c
 +++ b/pdp1/pdp1.c
 @@ -1,6 +1,7 @@
@@ -99,29 +99,52 @@ index e32ed76..cc56b70 100644
  				pdp->typ_time = pdp->simtime + TYODLY;
  			}
 +			// ESP32 backplane: mirror tyo to backplane device 003
-+			pdp1_esp32_output(pdp, dev);
++			pdp1_esp32_output(pdp, dev, 0);
  		}
  		break;
  
-@@ -1663,6 +1666,18 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
+@@ -1663,6 +1666,26 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
  		}
  		break;
  
++	/* ESP32 backplane devices.  nac: the IOT wants a completion pulse
++	 * (iot i xx = 73xxxx, wait bit) -> the CPU waits until the device's READY
++	 * handshake is done, see backplane/README.md */
 +	case 012:	// ESP32 backplane: output test device
 +		if(pulse)
-+			pdp1_esp32_output(pdp, dev);	// dev-id + IO + AC -> backplane
++			pdp1_esp32_output(pdp, dev, nac);	// IO + AC -> backplane
 +		break;
 +
 +	case 013:	// ESP32 backplane: input test device
 +		if(pulse) {
-+			pdp1_esp32_input(pdp, dev);	// 18 bit backplane data -> IO
++			pdp1_esp32_input(pdp, dev, nac);	// backplane -> IO
 +			pdp1_esp32_send_ack(pdp);	// ack for backplane
 +		}
++		break;
++
++	case 077:	// ESP32 backplane: status of device AC&77 -> IO
++		if(pulse)
++			IO = pdp1_esp32_status(pdp, AC & 077);
 +		break;
 +
  	case 030:	// rrb
  		if(pulse) {
  			IO |= pdp->rb;
+@@ -1758,6 +1781,14 @@ req(PDP1 *pdp, int chan)
+ 		pdp->b2 = 1;
+ }
+ 
++// ESP32 backplane: a device asks for a sequence break
++void
++pdp1_backplane_break(PDP1 *pdp, int chan)
++{
++	if(chan >= 0 && chan < 16)
++		req(pdp, chan);
++}
++
+ int
+ dpyactive(DispCon *d)
+ {
 diff --git a/pdp1/pdp1.h b/pdp1/pdp1.h
 index 0e8c162..9eda08a 100644
 --- a/pdp1/pdp1.h

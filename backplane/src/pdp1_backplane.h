@@ -12,31 +12,54 @@ typedef struct PDP1 PDP1;
 //   output (bit 7 = 1):
 //     Byte 1-3:  IO value (18 bits, 6 bits per byte)
 //     Byte 4-5:  AC value (12 bits, only bits 6-17 of the 18-bit AC)
-//     Byte 6-7:  Reserved
-//   input request (bits 6,7 = 0): bytes 1-7 zero
+//   input request (bits 6,7 = 0):
+//     Byte 1-5:  zero
+//   output and input request:
+//     Byte 6:    request flags, bit 0 = ESP32_REQ_DONE: report DONE/TIMEOUT
+//     Byte 7:    sequence number 1-63, echoed in the answer
 //   control (bit 6 = 1, device bits ignored):
 //     Byte 1:    control bits, bit 0 = ACK pulse on the backplane
 //
 // ESP32 -> PDP-1, a byte stream of:
 //   0xAA              ACK, one for every packet the ESP32 has taken
 //   8 byte packets:   Byte 0 = device ID (bits 6,7 zero)
-//                     device 0-62: input response, bytes 1-3 = IO value
-//                     device 63:   program flags, byte 1 = 6 flag bits
+//     device 63:      program flags, byte 1 = 6 flag bits
+//     device 0-62:    Byte 1-3 = IO value (with ESP32_ST_DATA)
+//                     Byte 4   = status, ESP32_ST_* (0 = v1d input response)
+//                     Byte 5   = sequence break channel + 1 (0 = no break)
+//                     Byte 7   = sequence number of the request (0 = none)
 //   All packet bytes must be <= 0x3F, so 0xAA is never part of a packet.
 
 #define ESP32_PACKET_SIZE 8
 
+// request flags, PDP-1 -> ESP32 byte 6
+#define ESP32_REQ_DONE    0x01	// IOT waits: always answer with DONE/TIMEOUT
+
+// status, ESP32 -> PDP-1 byte 4
+#define ESP32_ST_DONE     0x01	// device finished (READY handshake complete)
+#define ESP32_ST_TIMEOUT  0x02	// device did not answer within its timeout
+#define ESP32_ST_ATTN     0x04	// device asks for attention (ATTN line)
+#define ESP32_ST_DATA     0x08	// bytes 1-3 hold an input value
+
+// control bits, PDP-1 -> ESP32 control packet byte 1
+#define ESP32_CTRL_ACK    0x01	// ACK pulse on the backplane
+
 // Initialize ESP32 connection (called when ESP32 connects to port 7200)
 void pdp1_esp32_init(PDP1 *pdp, int fd);
 
-// Send IO and AC to backplane output device
-void pdp1_esp32_output(PDP1 *pdp, int device_id);
+// Send IO and AC to backplane output device.  wait != 0: the IOT wants a
+// completion pulse; IOS is set when the device reports DONE.
+void pdp1_esp32_output(PDP1 *pdp, int device_id, int wait);
 
-// Read 18 bit value from backplane input device into IO
-// (returns 1 if data received, 0 otherwise)
-int pdp1_esp32_input(PDP1 *pdp, int device_id);
+// Read 18 bit value from backplane input device into IO.
+// wait == 0: synchronous, returns 1 if data received
+// wait != 0: value and IOS arrive when the device reports DONE
+int pdp1_esp32_input(PDP1 *pdp, int device_id, int wait);
 
-// Process data from the ESP32 (ACKs, program flags), never blocks
+// iot 77: status of a device (DONE, TIMEOUT, ATTN, connected), clears it
+uint32_t pdp1_esp32_status(PDP1 *pdp, int device_id);
+
+// Process data from the ESP32 (ACKs, flags, DONE), never blocks
 int pdp1_esp32_check_async(PDP1 *pdp);
 
 // Called every pass while POWER is off: stay connected, keep the
@@ -51,5 +74,8 @@ int pdp1_esp32_send_control(PDP1 *pdp, uint8_t control_bits);
 
 // Close the ESP32 connection
 void pdp1_esp32_cleanup(PDP1 *pdp);
+
+// in pdp1.c: request a sequence break on a channel
+void pdp1_backplane_break(PDP1 *pdp, int chan);
 
 #endif // PDP1_BACKPLANE_H
