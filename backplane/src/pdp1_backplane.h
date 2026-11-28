@@ -48,6 +48,7 @@ typedef struct PDP1 PDP1;
 //   ATTN    same layout
 //   PARAM   byte 2-3 = timeout ms (low, high), byte 4 = sbs channel or 0xFF
 //   ACK     own ACK line of the device, same layout as READY
+//   TIMING  byte 2-3 = setup us (data before CS), 4-5 = strobe us (CS minimum)
 //   COMMIT  table complete
 #define ESP32_CFG_CLEAR   0x08
 #define ESP32_CFG_READY   0x02
@@ -55,6 +56,7 @@ typedef struct PDP1 PDP1;
 #define ESP32_CFG_PARAM   0x06
 #define ESP32_CFG_COMMIT  0x0A
 #define ESP32_CFG_ACK     0x0C	// own ACK line, same layout as READY
+#define ESP32_CFG_TIMING  0x0E	// byte 2-3 setup us, byte 4-5 strobe us
 
 // control bits, PDP-1 -> ESP32 control packet byte 1
 #define ESP32_CTRL_ACK    0x01	// ACK pulse on the backplane

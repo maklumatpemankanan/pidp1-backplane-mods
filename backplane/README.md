@@ -55,6 +55,8 @@ handshake = yes           ; yes: "iot i 14" waits for DONE, no: wait bit ignored
 ready     = mcp 2 0 low   ; READY line on the backplane, or gpio 4 high, or none
 attn      = none          ; ATTN line, same format
 timeout   = 200           ; READY timeout, ms
+setup     = 0             ; us the data is on the bus before CS (or e.g. 2ms)
+strobe    = 0             ; minimum CS time in us (or e.g. 5ms) - for slow devices
 sbs       = none          ; sequence break channel 0-15
 ack       = no            ; input only: ACK pulse after reading (yes = bus ACK
                           ;   line, or an own line: mcp 2 4 high / gpio 4 high)

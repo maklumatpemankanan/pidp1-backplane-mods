@@ -27,6 +27,8 @@ struct DeviceConfig {
   uint16_t timeout_ms;
   uint8_t  sbs;
   PinRef   ack;          // own ACK line (output), NO_PIN = the bus ACK line
+  uint16_t setup_us;     // data on the bus this long before CS (0 = at once)
+  uint16_t strobe_us;    // CS stays on at least this long (0 = default)
 };
 
 
@@ -250,6 +252,8 @@ void table_clear() {
     dev_table[i].timeout_ms = 100;
     dev_table[i].sbs = NO_SBS;
     dev_table[i].ack = NO_PIN;
+    dev_table[i].setup_us = 0;
+    dev_table[i].strobe_us = 0;
   }
 }
 
@@ -262,6 +266,8 @@ DeviceConfig* table_entry(uint8_t dev) {
     c->timeout_ms = 100;
     c->sbs = NO_SBS;
     c->ack = NO_PIN;
+    c->setup_us = 0;
+    c->strobe_us = 0;
   }
   return c;
 }
@@ -271,11 +277,11 @@ void table_print(const char* from) {
   for(int i = 0; i < 64; i++) {
     const DeviceConfig* c = &dev_table[i];
     if(c->dev == 0xFF) continue;
-    Serial.printf("  device %02o ready=%s attn=%s ack=%s timeout=%dms sbs=%d\n", c->dev,
+    Serial.printf("  device %02o ready=%s attn=%s ack=%s timeout=%dms sbs=%d setup=%dus strobe=%dus\n", c->dev,
                   c->ready.src == PIN_MCP ? "mcp" : c->ready.src == PIN_GPIO ? "gpio" : "none",
                   c->attn.src == PIN_MCP ? "mcp" : c->attn.src == PIN_GPIO ? "gpio" : "none",
                   c->ack.src == PIN_MCP ? "mcp" : c->ack.src == PIN_GPIO ? "gpio" : "bus",
-                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs);
+                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs, c->setup_us, c->strobe_us);
   }
 }
 
@@ -368,6 +374,7 @@ void handshake_init() {
 #define CFG_CLEAR   0x08
 #define CFG_COMMIT  0x0A
 #define CFG_ACK     0x0C   // own ACK line of a device
+#define CFG_TIMING  0x0E   // setup and strobe time of a device
 
 bool pinref_from(uint8_t* p, PinRef& out) {
   out = NO_PIN;
@@ -410,6 +417,11 @@ void config_packet(uint8_t* p) {
       c->ack = pin;
       if(pin.src) pin_init_output(pin);
       break;
+    case CFG_TIMING:
+      c = table_entry(dev);
+      c->setup_us = p[2] | (p[3] << 8);
+      c->strobe_us = p[4] | (p[5] << 8);
+      break;
     case CFG_PARAM:
       c = table_entry(dev);
       c->timeout_ms = p[2] | (p[3] << 8);
@@ -438,19 +450,39 @@ void send_device_status(uint8_t dev, uint32_t value, uint8_t status,
   xQueueSend(responseQueue, &response, portMAX_DELAY);
 }
 
+// wait us microseconds; long waits let the other tasks run
+void wait_us(uint32_t us) {
+  if(us >= 2000) {
+    vTaskDelay((us / 1000) / portTICK_PERIOD_MS);
+    us %= 1000;
+  }
+  if(us) delayMicroseconds(us);
+}
+
+// CS has been on since t0: keep it on until the strobe time is reached
+void hold_strobe(const DeviceConfig* c, uint32_t t0) {
+  if(!c || !c->strobe_us) return;
+  uint32_t dt = micros() - t0;
+  if(dt < c->strobe_us) wait_us(c->strobe_us - dt);
+}
+
 // output device: data is already on the bus
 void device_output(uint8_t dev, uint8_t* pkt) {
   const DeviceConfig* c = device_cfg(dev);
   bool want_done = pkt[6] & REQ_DONE;
   uint8_t status = ST_DONE;
+  uint32_t t0;
 
+  if(c && c->setup_us) wait_us(c->setup_us); // let the data settle first
   set_address(dev, 1);                       // CS on
+  t0 = micros();
   if(c && c->ready.src) {
     if(!wait_pin(c->ready, true, c->timeout_ms))  // device took the data?
       status = ST_TIMEOUT;
   } else {
     delayMicroseconds(20);                   // v1d timing
   }
+  hold_strobe(c, t0);                        // CS at least strobe_us long
   set_address(dev, 0);                       // CS off
   if(c && c->ready.src && status == ST_DONE)
     wait_pin(c->ready, false, c->timeout_ms);     // device released READY
@@ -464,11 +496,14 @@ void device_output(uint8_t dev, uint8_t* pkt) {
 void device_input(uint8_t dev, uint8_t* pkt) {
   const DeviceConfig* c = device_cfg(dev);
   uint8_t status = ST_DATA | ST_DONE;
-  uint32_t value;
+  uint32_t value, t0;
 
+  if(c && c->setup_us) wait_us(c->setup_us);
   set_address(dev, 1);                       // CS on
+  t0 = micros();
   if(c && c->ready.src && !wait_pin(c->ready, true, c->timeout_ms))
     status = ST_DATA | ST_TIMEOUT;           // send what is on the bus anyway
+  hold_strobe(c, t0);                        // give the device its time
   value = read_io_value();
   set_address(dev, 0);                       // CS off
   if(c && c->ready.src && (status & ST_DONE))
