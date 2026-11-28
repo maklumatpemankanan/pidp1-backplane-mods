@@ -105,7 +105,8 @@ const char* pdp1_host = "192.168.178.187";  // pidp1 virtual console (laptop)
            GPIO_PIN(gpio, level)      a free GPIO of the WT32-ETH01
            NO_PIN
            level: ACTIVE_HIGH or ACTIVE_LOW
-           e.g. the unused io_select line: MCP_PIN(2, 9, ACTIVE_LOW)
+           free: MCP 2 pins 0-7 (GPA0-7) and the extra MCP 7.
+           Don't use MCP 2 pins 8-15 (ACK, old io_select, program flags).
 
     Device numbers are the PDP-1 IOT device codes, write them in octal
     with a leading 0 (014 = iot 14). Device 077 is reserved.
@@ -116,8 +117,8 @@ const char* pdp1_host = "192.168.178.187";  // pidp1 virtual console (laptop)
 
 const DeviceConfig device_config[] = {
 //  device  READY line                 ATTN line                  timeout_ms  sbs
-//  { 012,  MCP_PIN(2, 9, ACTIVE_LOW), NO_PIN,                    100,        NO_SBS },
-//  { 015,  MCP_PIN(2, 0, ACTIVE_LOW), MCP_PIN(2, 1, ACTIVE_LOW), 100,        3      },
+//  { 012,  MCP_PIN(2, 0, ACTIVE_LOW), NO_PIN,                    100,        NO_SBS },
+//  { 015,  MCP_PIN(2, 1, ACTIVE_LOW), MCP_PIN(2, 2, ACTIVE_LOW), 100,        3      },
 
     { 0xFF, NO_PIN, NO_PIN, 0, NO_SBS }   // end marker - keep as last line
 };
@@ -459,7 +460,7 @@ void mcp_init(){
   mcp1.portMode(MCP23S17_PORTB, 0xFF);
   //unused yet - for future use 
   mcp2.portMode(MCP23S17_PORTA, 0xFF);
-  //portB 2-7 programflags,1 io_select, 0 ack
+  //portB 2-7 programflags,1 io_select (unused leftover), 0 ack
   //pf+io_select always input, ack always output
   //1 = output 0 = input
   //mask = 00000001 = HEX 0x01

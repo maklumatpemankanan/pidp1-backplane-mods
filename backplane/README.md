@@ -98,12 +98,13 @@ That is the way to handle e.g. a keyboard without polling.
    ```c
    //  device  READY line                 ATTN line                  timeout_ms  sbs
        { 014,  MCP_PIN(2, 0, ACTIVE_LOW), NO_PIN,                    100,        NO_SBS },
-       { 015,  MCP_PIN(2, 9, ACTIVE_LOW), MCP_PIN(2, 1, ACTIVE_LOW), 100,        3      },
+       { 015,  MCP_PIN(2, 1, ACTIVE_LOW), MCP_PIN(2, 2, ACTIVE_LOW), 100,        3      },
    ```
 
    - `MCP_PIN(chip, pin, level)`: chip 0-7 (7 = optional extra MCP, set
-     `USE_MCP7 true`), pin 0-15 = GPA0-7, GPB0-7. The free `io_select` line is
-     `MCP_PIN(2, 9, ...)`. Don't use MCP 2 pins 8 (ACK) and 10-15 (program flags).
+     `USE_MCP7 true`), pin 0-15 = GPA0-7, GPB0-7. Free: MCP 2 pins 0-7 (GPA)
+     and the extra MCP. Don't use MCP 2 pins 8 (ACK), 9 (old io_select,
+     shares the port with the program flag interrupt) and 10-15 (program flags).
    - `GPIO_PIN(gpio, level)`: a free GPIO of the WT32-ETH01 (GPIO 34-39 have
      no pull-ups).
    - Device numbers in octal with a leading `0`, as in the PDP-1 program.
