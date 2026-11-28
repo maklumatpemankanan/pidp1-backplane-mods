@@ -6,20 +6,40 @@ files: [maklumatpemankanan/pidp1-backplane-mods](https://github.com/maklumatpema
 
 ## Install
 
-Exactly like the original, the repo must live in `/opt/pidp1`:
+The mod installs into `/opt/pidp1-backplane-mods`, **next to** an original
+PiDP-1 in `/opt/pidp1` (any other directory works too, every script finds its
+own installation):
 
 ```
 cd /opt
-sudo git clone https://github.com/maklumatpemankanan/pidp1.git
-/opt/pidp1/install/install.sh
+sudo git clone https://github.com/maklumatpemankanan/pidp1.git pidp1-backplane-mods
+/opt/pidp1-backplane-mods/install/install.sh
 ```
 
 `install.sh` applies the mod automatically before it compiles the simulator.
 For a quick rebuild after editing the backplane code:
 
 ```
-/opt/pidp1/install/install.sh --recompile
+/opt/pidp1-backplane-mods/install/install.sh --recompile
 ```
+
+## Original and mod side by side
+
+Both installations can stay on the Pi, but only one runs at a time (same
+TCP ports, same front panel). The commands in `/usr/local/bin` (`pdp1`,
+`pdp1control`, `monas`, ...) and the autostart belong to the **active**
+installation; `install.sh` asks whether to make it active. Switch with:
+
+```
+pidp1-select                        # list installations, show the active one
+pidp1-select pidp1-backplane-mods   # the mod
+pidp1-select pidp1                  # the original
+```
+
+`pidp1-select` stops a running PiDP-1 before it switches. Desktop icons of
+the mod are named `pidp1-backplane-mods-*.desktop` and titled
+"... (pidp1-backplane-mods)", so they don't replace the original ones.
+The original installation is not changed in any way.
 
 ## Configuring devices - no recompiling
 
@@ -209,12 +229,17 @@ git submodule update --init --recursive
 backplane/apply_backplane.sh --check
 ```
 
+If `git pull` reports a conflict in one of the scripts (e.g.
+`bin/pdp1control.sh`), upstream changed a file the side-by-side install
+touched: take upstream's change and replace `/opt/pidp1` with `${PIDP1_DIR}`
+again.
+
 If `--check` reports that the patch no longer fits, upstream changed the
 simulator around the hooks: apply the changes by hand in
 `src/blincolnlights/pdp1/` and regenerate the patch:
 
 ```
-cd /opt/pidp1/src/blincolnlights
+cd /opt/pidp1-backplane-mods/src/blincolnlights
 git diff -- pdp1/main.c pdp1/pdp1.c pdp1/pdp1.h pdp1/Makefile pdp1/typtelnet.c > ../../backplane/blincolnlights-backplane.patch
 ```
 

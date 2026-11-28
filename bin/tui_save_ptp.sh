@@ -1,6 +1,9 @@
 #!/bin/bash
+# installation directory = parent of this script's bin/ (follows symlinks),
+# so this works in /opt/pidp1, /opt/pidp1-backplane-mods or anywhere else
+PIDP1_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 
-DEFAULT_DIR="/opt/pidp1/tapes"
+DEFAULT_DIR="${PIDP1_DIR}/tapes"
 echo "Default directory is: $DEFAULT_DIR"
 
 # Prompt the user for a filename (can be just a name or full path)

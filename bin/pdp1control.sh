@@ -1,4 +1,7 @@
 #!/bin/bash
+# installation directory = parent of this script's bin/ (follows symlinks),
+# so this works in /opt/pidp1, /opt/pidp1-backplane-mods or anywhere else
+PIDP1_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 
 # start script for pidp1.  
 
@@ -12,8 +15,8 @@ frontpanel="virtual"
 usb_paper_tape="y"
 
 argc=$#
-pidp1="/opt/pidp1/bin/pdp1"
-cd /opt/pidp1
+pidp1="${PIDP1_DIR}/bin/pdp1"
+cd ${PIDP1_DIR}
 
 # Requires screen utility for detached pidp1 console functionality.
 #
@@ -84,9 +87,9 @@ do_start() {
 		nohup bin/pdp1_periphES > /dev/null 2>&1 &
 	elif [ "$interface" = "web" ]; then
 		echo start web server
-		cd /opt/pidp1/web_pdp1
-		nohup go run /opt/pidp1/web_pdp1/pdpsrv.go > /dev/null 2>&1 &
-		cd /opt/pidp1
+		cd ${PIDP1_DIR}/web_pdp1
+		nohup go run ${PIDP1_DIR}/web_pdp1/pdpsrv.go > /dev/null 2>&1 &
+		cd ${PIDP1_DIR}
 	elif [ "$interface" = "apps" ]; then
 		echo start apps
 		sleep 1
@@ -147,7 +150,7 @@ do_set() {
 	case "$2" in
 		gui|web|apps)
 			# Use specific temporary file path
-			temp_file="/opt/pidp1/bin/pdp1control.tmp"
+			temp_file="${PIDP1_DIR}/bin/pdp1control.tmp"
 			
 			# Use sed to replace the interface variable assignment
 			sed "s/^interface=\"[^\"]*\"/interface=\"$2\"/" "$0" > "$temp_file"
@@ -179,7 +182,7 @@ do_panel() {
 	case "$2" in
 		pidp|virtual)
 			# Use specific temporary file path
-			temp_file="/opt/pidp1/bin/pdp1control.tmp"
+			temp_file="${PIDP1_DIR}/bin/pdp1control.tmp"
 			
 			# Use sed to replace the frontpanel variable assignment
 			sed "s/^frontpanel=\"[^\"]*\"/frontpanel=\"$2\"/" "$0" > "$temp_file"
@@ -211,7 +214,7 @@ do_usbtape() {
 	case "$2" in
 		y|n)
 			# Use specific temporary file path
-			temp_file="/opt/pidp1/bin/pdp1control.tmp"
+			temp_file="${PIDP1_DIR}/bin/pdp1control.tmp"
 			
 			# Use sed to replace the frontpanel variable assignment
 			sed "s/^usb_paper_tape=\"[^\"]*\"/usb_paper_tape=\"$2\"/" "$0" > "$temp_file"

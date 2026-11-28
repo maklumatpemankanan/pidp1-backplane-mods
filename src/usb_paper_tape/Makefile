@@ -1,5 +1,7 @@
 CC=gcc
 CFLAGS=-Wall -Wextra -std=c99 -O2
+# the config file lives in bin/ of this installation, wherever that is
+CFLAGS+=-DCONFIG_FILE='"$(abspath ../../bin)/usb_paper_tape_ports.cfg"'
 TARGET3=pdp1_usb_monitor
 SOURCE3=pdp1_usb_monitor.c
 LIBS=-ludev

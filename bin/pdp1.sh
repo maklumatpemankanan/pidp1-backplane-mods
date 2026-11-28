@@ -1,4 +1,7 @@
 #!/bin/bash
+# installation directory = parent of this script's bin/ (follows symlinks),
+# so this works in /opt/pidp1, /opt/pidp1-backplane-mods or anywhere else
+PIDP1_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 
 if [ $# -eq 0 ]; then
 
@@ -11,26 +14,26 @@ if [ $# -eq 0 ]; then
 else
 	case $1 in
 		con)
-			//nohup /opt/pidp10/bin/sty > /dev/null 2>&1 &
-			nohup /opt/pidp10/bin/sty -e telnet localhost 1025 > /dev/null 2>&1 &
+			//nohup ${PIDP1_DIR}0/bin/sty > /dev/null 2>&1 &
+			nohup ${PIDP1_DIR}0/bin/sty -e telnet localhost 1025 > /dev/null 2>&1 &
 			;;
 		soroban)
 			nohup lxterminal --command="telnet localhost 1041" > /dev/null 2>&1 &
 			;;
 		ptr)
-			nohup /opt/pidp1/bin/load_ptr.sh > /dev/null 2>&1 &
+			nohup ${PIDP1_DIR}/bin/load_ptr.sh > /dev/null 2>&1 &
 			;;
 		ptp)
-			nohup /opt/pidp1/bin/save_ptp.sh > /dev/null 2>&1 &
+			nohup ${PIDP1_DIR}/bin/save_ptp.sh > /dev/null 2>&1 &
 			;;
 		type30)
-			nohup /opt/pidp1/bin/p7simES localhost > /dev/null 2>&1 &
+			nohup ${PIDP1_DIR}/bin/p7simES localhost > /dev/null 2>&1 &
 			;;
 		type30b)
-			nohup /opt/pidp1/bin/p7simES -p 3401 localhost > /dev/null 2>&1 &
+			nohup ${PIDP1_DIR}/bin/p7simES -p 3401 localhost > /dev/null 2>&1 &
 			;;
 		tape)
-			nohup /opt/pidp1/bin/tapevis > /dev/null 2>&1 &
+			nohup ${PIDP1_DIR}/bin/tapevis > /dev/null 2>&1 &
 			;;
 		*)
 			echo options are: 

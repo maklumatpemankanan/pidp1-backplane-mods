@@ -1,6 +1,10 @@
-> **Fork with the ESP32 IoT backplane mod.** Install exactly as described
-> below; `install.sh` builds the simulator with the backplane support.
-> Details: [backplane/README.md](backplane/README.md)
+> **Fork with the ESP32 IoT backplane mod.** It installs into
+> `/opt/pidp1-backplane-mods`, next to an original `/opt/pidp1`:
+> `sudo git clone <this repo> /opt/pidp1-backplane-mods`, then
+> `/opt/pidp1-backplane-mods/install/install.sh`. Switch between the two
+> with `pidp1-select`. Details: [backplane/README.md](backplane/README.md).
+> The rest of this README is the original one; read `/opt/pidp1-backplane-mods`
+> wherever it says `/opt/pidp1`.
 
 # Github repository for the PiDP-1 project
 

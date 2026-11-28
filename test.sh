@@ -1,3 +1,5 @@
+#!/bin/bash
+PIDP1_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 echo Starting PiDP-1 test program
 echo
 echo stopping pdp-1 simulation, if it is running...
@@ -9,7 +11,7 @@ sleep 2
 echo
 echo starting pidp-1 panel driver...
 
-sudo /opt/pidp1/bin/panel_pidp1&
+sudo ${PIDP1_DIR}/bin/panel_pidp1&
 
 echo ...started panel driver
 sleep 1
@@ -39,7 +41,7 @@ echo "Joystick test: press each button"
 echo "--> check for a change in output"
 echo
 
-/opt/pidp1/bin/pidp1_test
+${PIDP1_DIR}/bin/pidp1_test
 
 echo
 echo test program has ended

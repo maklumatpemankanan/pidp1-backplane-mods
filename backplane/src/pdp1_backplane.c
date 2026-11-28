@@ -440,7 +440,8 @@ pdp1_esp32_cleanup(PDP1 *pdp)
  * ===========================================================================
  * Device configuration from INI files, see backplane/README.md
  *
- * Every *.ini in BACKPLANE_DIR (env PDP1_BACKPLANE_DIR overrides) is read at
+ * Every *.ini in <installation>/backplane/devices (env PDP1_BACKPLANE_DIR
+ * overrides) is read at
  * start and again whenever a file changes (checked once a second).  Each
  * [device NN] section makes IOT NN a backplane device.  The READY/ATTN
  * lines, timeout and break channel are sent to the ESP32 (firmware v2),
@@ -448,7 +449,34 @@ pdp1_esp32_cleanup(PDP1 *pdp)
  * ===========================================================================
  */
 
-#define BACKPLANE_DIR "/opt/pidp1/backplane/devices"
+/* <installation>/backplane/devices; the simulator is
+ * <installation>/src/blincolnlights/pdp1/pdp1, so go up four levels */
+static const char*
+default_dir(void)
+{
+	static char dir[1024];
+	char exe[1024];
+	ssize_t n;
+	int i;
+
+	if(dir[0])
+		return dir;
+	n = readlink("/proc/self/exe", exe, sizeof(exe)-1);
+	if(n > 0) {
+		exe[n] = '\0';
+		for(i = 0; i < 4; i++) {
+			char *p = strrchr(exe, '/');
+			if(p == NULL) break;
+			*p = '\0';
+		}
+		if(i == 4 && exe[0]) {
+			snprintf(dir, sizeof(dir), "%s/backplane/devices", exe);
+			return dir;
+		}
+	}
+	snprintf(dir, sizeof(dir), "/opt/pidp1-backplane-mods/backplane/devices");
+	return dir;
+}
 
 enum { DEV_OUTPUT = 1, DEV_INPUT };
 enum { PIN_NONE = 0, PIN_MCP, PIN_GPIO };
@@ -506,7 +534,7 @@ static const char*
 cfgdir(void)
 {
 	const char *d = getenv("PDP1_BACKPLANE_DIR");
-	return d && *d ? d : BACKPLANE_DIR;
+	return d && *d ? d : default_dir();
 }
 
 static void

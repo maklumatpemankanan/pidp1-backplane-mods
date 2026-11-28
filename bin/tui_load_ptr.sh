@@ -1,7 +1,10 @@
 #!/bin/bash
+# installation directory = parent of this script's bin/ (follows symlinks),
+# so this works in /opt/pidp1, /opt/pidp1-backplane-mods or anywhere else
+PIDP1_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 
 # Directory to list files from
-SUBDIR="/opt/pidp1/tapes"
+SUBDIR="${PIDP1_DIR}/tapes"
 
 # Check if the directory exists
 if [[ ! -d "$SUBDIR" ]]; then

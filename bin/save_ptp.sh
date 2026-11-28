@@ -1,9 +1,12 @@
 #!/bin/bash
+# installation directory = parent of this script's bin/ (follows symlinks),
+# so this works in /opt/pidp1, /opt/pidp1-backplane-mods or anywhere else
+PIDP1_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 
-BASE_DIR="/opt/pidp1"
+BASE_DIR="${PIDP1_DIR}"
 DEFAULT_NAME="new_tape"
 
-# Launch zenity save dialog, starting in /opt/pidp1
+# Launch zenity save dialog, starting in ${PIDP1_DIR}
 ABS_FILE=$(zenity --file-selection --save --confirm-overwrite \
                   --title="Save As" \
                   --filename="${BASE_DIR}/tapes/${DEFAULT_NAME}")

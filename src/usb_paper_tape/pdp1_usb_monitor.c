@@ -15,7 +15,10 @@
 #include <arpa/inet.h>
 
 // PDP-1 USB Port Assignments (loaded from config file)
+// set by the Makefile to <installation>/bin/usb_paper_tape_ports.cfg
+#ifndef CONFIG_FILE
 #define CONFIG_FILE "/opt/pidp1/bin/usb_paper_tape_ports.cfg"
+#endif
 
 static int READER_BUS = 1;
 static int READER_PORT = 2;

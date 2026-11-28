@@ -82,7 +82,7 @@ const char* pdp1_host = "192.168.178.187";  // pidp1 virtual console (laptop)
 /**              HANDSHAKE CONFIGURATION (v2)                **/
 /***************************************************************
 /*  NOTE: normally you configure the devices in the INI files of the
-    simulator (/opt/pidp1/backplane/devices/*.ini). The simulator sends
+    simulator (/opt/pidp1-backplane-mods/backplane/devices/*.ini). The simulator sends
     its table when it connects and replaces this one. This table is only
     the fallback when there are no INI files.
 

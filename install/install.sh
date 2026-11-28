@@ -12,10 +12,30 @@ if [ "$(whoami)" = "root" ]; then
     exit 1
 fi
 
-if [ ! -d "/opt/pidp1" ]; then
-    echo clone git repo into /opt/
+# installation directory = parent of install/, wherever the repo was cloned
+# (e.g. /opt/pidp1-backplane-mods next to an original /opt/pidp1)
+PIDP1_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+if [ ! -f "$PIDP1_DIR/bin/pdp1control.sh" ]; then
+    echo "can't find the PiDP-1 files around $PIDP1_DIR"
     exit 1
 fi
+# name used for desktop icons, so two installations don't overwrite each other
+PIDP1_NAME="$(basename "$PIDP1_DIR")"
+echo "Installing PiDP-1 from $PIDP1_DIR"
+
+# copy a .desktop file with the paths of this installation; for any
+# installation other than /opt/pidp1 the file and its title get its name
+install_desktop() {   # <file in install/> <target dir>
+    local src="$PIDP1_DIR/install/$1" dst="$2/$1"
+    if [ "$PIDP1_DIR" != "/opt/pidp1" ]; then
+        dst="$2/$PIDP1_NAME-$1"
+    fi
+    sed -e "s#/opt/pidp1#$PIDP1_DIR#g" "$src" > "$dst"
+    if [ "$PIDP1_DIR" != "/opt/pidp1" ]; then
+        sed -i "s#^Name=\(.*\)#Name=\1 ($PIDP1_NAME)#" "$dst"
+    fi
+    chmod +x "$dst"
+}
 
 # 20260927 --recompile: non-interactive rebuild of all binaries + privileges.
 # Used by setup scripts (e.g. agent-pdp1) and for quick rebuilds after an
@@ -24,38 +44,38 @@ fi
 recompile_binaries() {
     local rc=0
 
-    make -C /opt/pidp1/src/blincolnlights/pinctrl || rc=1  # pinctrl functions
-    make -C /opt/pidp1/src/blincolnlights/panel_pidp1 || rc=1  # panel driver
+    make -C $PIDP1_DIR/src/blincolnlights/pinctrl || rc=1  # pinctrl functions
+    make -C $PIDP1_DIR/src/blincolnlights/panel_pidp1 || rc=1  # panel driver
     # ESP32 IoT backplane: copy backplane sources + patch into the simulator
-    if ! /opt/pidp1/backplane/apply_backplane.sh; then
+    if ! $PIDP1_DIR/backplane/apply_backplane.sh; then
         echo "WARNING: backplane mod NOT applied - simulator is built without it" >&2
         rc=1
     fi
-    make -C /opt/pidp1/src/blincolnlights/pdp1 || rc=1  # simulator
-    make -C /opt/pidp1/src/p7sim || rc=1  # returns sense switches
-    make -C /opt/pidp1/src/scanpf || rc=1  # returns sense switches
-    make -C /opt/pidp1/src/blincolnlights/tapevis || rc=1  # returns sense switches
-    make -C /opt/pidp1/src/pidp1_test || rc=1  # hardware test program
-    make -C /opt/pidp1/src/pdp1_periph || rc=1  # hardware test program
+    make -C $PIDP1_DIR/src/blincolnlights/pdp1 || rc=1  # simulator
+    make -C $PIDP1_DIR/src/p7sim || rc=1  # returns sense switches
+    make -C $PIDP1_DIR/src/scanpf || rc=1  # returns sense switches
+    make -C $PIDP1_DIR/src/blincolnlights/tapevis || rc=1  # returns sense switches
+    make -C $PIDP1_DIR/src/pidp1_test || rc=1  # hardware test program
+    make -C $PIDP1_DIR/src/pdp1_periph || rc=1  # hardware test program
 
     # this makes the virtual pdp-1 panel, used if no PiDP-1 hardware is attached:
-    make -C /opt/pidp1/src/blincolnlights/vpanel_pdp1 || rc=1  # panel driver
+    make -C $PIDP1_DIR/src/blincolnlights/vpanel_pdp1 || rc=1  # panel driver
 
     # the macro1_1 cross-compiler:
-    gcc /opt/pidp1/src/macro/macro1_1.c -o /opt/pidp1/src/macro/macro1_1 || rc=1
+    gcc $PIDP1_DIR/src/macro/macro1_1.c -o $PIDP1_DIR/src/macro/macro1_1 || rc=1
     # monas cross assembler:
-    make -C /opt/pidp1/src/monas || rc=1
+    make -C $PIDP1_DIR/src/monas || rc=1
     # the usb_paper_tape tool:
-    make -C /opt/pidp1/src/usb_paper_tape || rc=1
+    make -C $PIDP1_DIR/src/usb_paper_tape || rc=1
     # Bill Ezell's tape disassembler:
-    cc /opt/pidp1/src/disassembler/disassemble_tape.c -o /opt/pidp1/src/disassembler/disassemble_tape || rc=1
+    cc $PIDP1_DIR/src/disassembler/disassemble_tape.c -o $PIDP1_DIR/src/disassembler/disassemble_tape || rc=1
 
     echo Setting required access privileges to pidp1 simulator
     # make sure pidp1 panel driver has the right privileges
     #   to access GPIO with root privileges:
-    sudo chmod +s /opt/pidp1/src/blincolnlights/panel_pidp1 || rc=1
+    sudo chmod +s $PIDP1_DIR/src/blincolnlights/panel_pidp1 || rc=1
     #   to run as a RT thread:
-    sudo setcap cap_sys_nice+ep /opt/pidp1/src/blincolnlights/panel_pidp1/panel_pidp1 || rc=1
+    sudo setcap cap_sys_nice+ep $PIDP1_DIR/src/blincolnlights/panel_pidp1/panel_pidp1 || rc=1
 
     return $rc
 }
@@ -90,7 +110,7 @@ echo
 
 usr=$(whoami)
 usrgroup=$(id -g -n)
-cd /opt/pidp1
+cd "$PIDP1_DIR"
 
 # give pidp1 user owner after the sudo git clone command
 # =============================================================================
@@ -101,7 +121,7 @@ while true; do
     case $yn in
         [Yy]* )
             # make sure that the directory does not have root ownership
-            sudo chown -R $usr:$usrgroup /opt/pidp1
+            sudo chown -R $usr:$usrgroup "$PIDP1_DIR"
 	    break
 	    ;;
         [Nn]* ) 
@@ -219,32 +239,21 @@ done
 
 # Install pidp1 commands
 # =============================================================================
+# The commands in /usr/local/bin (pdp1, pdp1control, monas, ...) belong to
+# one installation, the active one. Switch any time with: pidp1-select
 while true; do
     echo
-    read -p "Install PiDP-1 commands into OS? " prxn
+    "$PIDP1_DIR/bin/pidp1-select.sh"
+    read -p "Make $PIDP1_DIR the active PiDP-1 (commands pdp1, pdp1control, ...)? " prxn
     case $prxn in
         [Yy]* ) 
-            # put pdp1 command into /usr/local
-            sudo ln -f -s /opt/pidp1/bin/pdp1.sh /usr/local/bin/pdp1
-            # put pdp1control script into /usr/local
-            sudo ln -f -s /opt/pidp1/bin/pdp1control.sh /usr/local/bin/pdp1control
-	    #
-	    #
-	    sudo ln -sf /opt/pidp1/bin/encode_fiodec /usr/local/bin/encode_fiodec
-            sudo ln -sf /opt/pidp1/bin/decode_fiodec /usr/local/bin/decode_fiodec
-	    sudo ln -sf /opt/pidp1/bin/tape_visualizer /usr/local/bin/tape_visualizer
-	    #
-	    sudo ln -sf /opt/pidp1/bin/monas /usr/local/bin/monas
-	    sudo ln -sf /opt/pidp1/bin/macro1_1 /usr/local/bin/macro1_1
-	    sudo ln -sf /opt/pidp1/bin/macro1_1 /usr/local/bin/macro1
-	    sudo ln -sf /opt/pidp1/bin/disassemble_tape /usr/local/bin/disassemble_tape
-	    #
-	    sudo ln -sf /opt/pidp1/bin/tkaskopenfile /usr/local/bin/tkaskopenfile
-	    sudo ln -sf /opt/pidp1/bin/tkaskopenfilewrite /usr/local/bin/tkaskopenfilewrite
+            "$PIDP1_DIR/bin/pidp1-select.sh" "$PIDP1_DIR"
 	    break
 	    ;;
         [Nn]* ) 
-            echo Skipped software install
+            echo Skipped. Switch later with: $PIDP1_DIR/bin/pidp1-select.sh $PIDP1_DIR
+            # keep the switch command available anyway
+            sudo ln -sfn "$PIDP1_DIR/bin/pidp1-select.sh" /usr/local/bin/pidp1-select
             break
 	    ;;
         * ) echo "Please answer Y or N.";;
@@ -261,12 +270,12 @@ while true; do
     case $yv in
         [Yy]* )
 	    echo Activated PiDP hardware front panel
-	    /opt/pidp1/bin/pdp1control.sh panel pidp
+	    $PIDP1_DIR/bin/pdp1control.sh panel pidp
 	    break
             ;;
         [Vv]* ) 
             echo Activated virtual front panel - PiDP hardware deactivated
-	    /opt/pidp1/bin/pdp1control.sh panel virtual
+	    $PIDP1_DIR/bin/pdp1control.sh panel virtual
 	    break
             ;;
         * ) echo "Please answer yes or no.";;
@@ -285,17 +294,17 @@ while true; do
     case $ywa in
         [Yy]* )
 	    echo Activated GUI user interface
-	    /opt/pidp1/bin/pdp1control.sh set gui
+	    $PIDP1_DIR/bin/pdp1control.sh set gui
 	    break
             ;;
         [Ww]* ) 
             echo Activated Web interface
-	    /opt/pidp1/bin/pdp1control.sh set web
+	    $PIDP1_DIR/bin/pdp1control.sh set web
 	    break
             ;;
         [Aa]* ) 
             echo Activated Apps interface
-	    /opt/pidp1/bin/pdp1control.sh set apps
+	    $PIDP1_DIR/bin/pdp1control.sh set apps
 	    break
             ;;
         * ) echo "Please answer Y, W, or A.";;
@@ -314,7 +323,7 @@ while true; do
     case $yn in
         [Yy]* )
 	    echo Activated USB paper tape option
-	    /opt/pidp1/bin/pdp1control.sh usbtape y
+	    $PIDP1_DIR/bin/pdp1control.sh usbtape y
 
 
 	    # Disable annoying popup when USB stick is inserted:
@@ -332,7 +341,7 @@ while true; do
             ;;
         [Nn]* ) 
             echo USB paper tape option NOT activated
-	    /opt/pidp1/bin/pdp1control.sh usbtape n
+	    $PIDP1_DIR/bin/pdp1control.sh usbtape n
 	    break
             ;;
         * ) echo "Please answer Y or N.";;
@@ -360,7 +369,9 @@ else
 		case $yhn in
 		      [Yy]* ) 
 			mkdir -p ~/.config/autostart
-			cp /opt/pidp1/install/pdp1startup.desktop ~/.config/autostart
+			# one autostart for all installations: it runs "pdp1control start",
+			# i.e. whichever installation is active (pidp1-select)
+			sed -e "s#/opt/pidp1#$PIDP1_DIR#g" $PIDP1_DIR/install/pdp1startup.desktop > ~/.config/autostart/pdp1startup.desktop
 			echo
 			echo Autostart via .desktop file for GUI setup
 			break
@@ -397,11 +408,11 @@ while true; do
     read -p "Add desktop icons and desktop settings? " prxn
     case $prxn in
         [Yy]* ) 
-            cp /opt/pidp1/install/tty.desktop /home/$usr/Desktop/
-            cp /opt/pidp1/install/pdp1control.desktop /home/$usr/Desktop/
-            cp /opt/pidp1/install/type30.desktop /home/$usr/Desktop/
-            cp /opt/pidp1/install/ptr.desktop /home/$usr/Desktop/
-            cp /opt/pidp1/install/ptp.desktop /home/$usr/Desktop/
+            install_desktop tty.desktop /home/$usr/Desktop
+            install_desktop pdp1control.desktop /home/$usr/Desktop
+            install_desktop type30.desktop /home/$usr/Desktop
+            install_desktop ptr.desktop /home/$usr/Desktop
+            install_desktop ptp.desktop /home/$usr/Desktop
 
             #make pcmanf run on double click, change its config file
             config_file="/home/$usr/.config/libfm/libfm.conf"
@@ -417,13 +428,13 @@ while true; do
             fi
         
             # wallpaper
-            pcmanfm --set-wallpaper /opt/pidp1/install/wallpaper.png --wallpaper-mode=fit
+            pcmanfm --set-wallpaper $PIDP1_DIR/install/wallpaper.png --wallpaper-mode=fit
 
             #echo
             #echo "Installing Teletype font..."
             #echo
             #mkdir ~/.fonts
-            #    cp /opt/pidp1/install/TTY33MAlc-Book.ttf ~/.fonts/
+            #    cp $PIDP1_DIR/install/TTY33MAlc-Book.ttf ~/.fonts/
             #fc-cache -v -f
 
 
