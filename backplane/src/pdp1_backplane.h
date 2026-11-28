@@ -47,15 +47,19 @@ typedef struct PDP1 PDP1;
 //   READY   byte 2 = source (1 MCP, 2 GPIO), 3 = MCP chip, 4 = pin, 5 = 1 active high
 //   ATTN    same layout
 //   PARAM   byte 2-3 = timeout ms (low, high), byte 4 = sbs channel or 0xFF
+//   ACK     own ACK line of the device, same layout as READY
 //   COMMIT  table complete
 #define ESP32_CFG_CLEAR   0x08
 #define ESP32_CFG_READY   0x02
 #define ESP32_CFG_ATTN    0x04
 #define ESP32_CFG_PARAM   0x06
 #define ESP32_CFG_COMMIT  0x0A
+#define ESP32_CFG_ACK     0x0C	// own ACK line, same layout as READY
 
 // control bits, PDP-1 -> ESP32 control packet byte 1
 #define ESP32_CTRL_ACK    0x01	// ACK pulse on the backplane
+#define ESP32_CTRL_DEVACK 0x02	// ACK pulse for device in byte 2: its own
+				// ACK line, else the bus line (firmware v2)
 
 // Initialize ESP32 connection (called when ESP32 connects to port 7200)
 void pdp1_esp32_init(PDP1 *pdp, int fd);

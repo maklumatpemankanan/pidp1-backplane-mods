@@ -56,7 +56,8 @@ ready     = mcp 2 0 low   ; READY line on the backplane, or gpio 4 high, or none
 attn      = none          ; ATTN line, same format
 timeout   = 200           ; READY timeout, ms
 sbs       = none          ; sequence break channel 0-15
-ack       = no            ; input only: ACK pulse after reading
+ack       = no            ; input only: ACK pulse after reading (yes = bus ACK
+                          ;   line, or an own line: mcp 2 4 high / gpio 4 high)
 mirror    = none          ; output only: tyo | punch, see below
 feed      = none          ; input only: tyi, see below
 format    = fiodec        ; fiodec | ascii, for mirror and feed
@@ -100,7 +101,8 @@ feed    = tyi          ; key codes go into the typewriter input
 format  = fiodec       ; fiodec: the card sends FIO-DEC codes (also 072/074 shifts)
                        ; ascii:  the card sends ASCII, converted like telnet input
 attn    = mcp 2 1 low  ; "key pressed" - required; or pf1..pf6, see below
-ack     = yes          ; ACK pulse after the code was read
+ack     = yes          ; ACK pulse after the code was read: yes = bus ACK line,
+                       ; or the device's own line, e.g. ack = mcp 2 4 high
 ```
 
 - `mirror = tyo`: every character `tyo` accepts is also sent to the device.

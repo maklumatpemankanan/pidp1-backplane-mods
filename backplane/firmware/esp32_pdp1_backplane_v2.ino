@@ -26,6 +26,7 @@ struct DeviceConfig {
   PinRef   attn;
   uint16_t timeout_ms;
   uint8_t  sbs;
+  PinRef   ack;          // own ACK line (output), NO_PIN = the bus ACK line
 };
 
 
@@ -248,6 +249,7 @@ void table_clear() {
     dev_table[i].attn = NO_PIN;
     dev_table[i].timeout_ms = 100;
     dev_table[i].sbs = NO_SBS;
+    dev_table[i].ack = NO_PIN;
   }
 }
 
@@ -259,6 +261,7 @@ DeviceConfig* table_entry(uint8_t dev) {
     c->attn = NO_PIN;
     c->timeout_ms = 100;
     c->sbs = NO_SBS;
+    c->ack = NO_PIN;
   }
   return c;
 }
@@ -268,9 +271,10 @@ void table_print(const char* from) {
   for(int i = 0; i < 64; i++) {
     const DeviceConfig* c = &dev_table[i];
     if(c->dev == 0xFF) continue;
-    Serial.printf("  device %02o ready=%s attn=%s timeout=%dms sbs=%d\n", c->dev,
+    Serial.printf("  device %02o ready=%s attn=%s ack=%s timeout=%dms sbs=%d\n", c->dev,
                   c->ready.src == PIN_MCP ? "mcp" : c->ready.src == PIN_GPIO ? "gpio" : "none",
                   c->attn.src == PIN_MCP ? "mcp" : c->attn.src == PIN_GPIO ? "gpio" : "none",
+                  c->ack.src == PIN_MCP ? "mcp" : c->ack.src == PIN_GPIO ? "gpio" : "bus",
                   c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs);
   }
 }
@@ -304,6 +308,34 @@ bool pin_active(const PinRef& p) {
   return level == p.active_high;
 }
 
+// drive an output line (own ACK lines)
+void pin_set(const PinRef& p, bool active) {
+  bool level = active ? p.active_high : !p.active_high;
+  if(p.src == PIN_MCP) {
+    MCP23S17* m = mcp_chip(p.chip);
+    if(m) m->digitalWrite(p.pin, level ? HIGH : LOW);
+  } else if(p.src == PIN_GPIO) {
+    digitalWrite(p.pin, level ? HIGH : LOW);
+  }
+}
+
+void pin_init_output(const PinRef& p) {
+  if(p.src == PIN_MCP) {
+    MCP23S17* m = mcp_chip(p.chip);
+    if(m) m->pinMode(p.pin, MCP23S17_OUTPUT);
+  } else if(p.src == PIN_GPIO) {
+    pinMode(p.pin, OUTPUT);
+  }
+  pin_set(p, false);
+}
+
+// ACK pulse, 20us like the bus ACK line
+void ack_pulse(const PinRef& p) {
+  pin_set(p, true);
+  delayMicroseconds(20);
+  pin_set(p, false);
+}
+
 // wait until the line is active (want = true) or inactive (want = false);
 // fast polling for the first 2 ms, then 1 ms steps so other tasks can run
 bool wait_pin(const PinRef& p, bool want, uint16_t timeout_ms) {
@@ -324,6 +356,7 @@ void handshake_init() {
     dev_table[c->dev & 0x3F].dev = c->dev & 0x3F;
     pin_init(c->ready);
     pin_init(c->attn);
+    if(c->ack.src) pin_init_output(c->ack);
   }
   table_print("firmware");
 }
@@ -334,6 +367,7 @@ void handshake_init() {
 #define CFG_PARAM   0x06
 #define CFG_CLEAR   0x08
 #define CFG_COMMIT  0x0A
+#define CFG_ACK     0x0C   // own ACK line of a device
 
 bool pinref_from(uint8_t* p, PinRef& out) {
   out = NO_PIN;
@@ -369,6 +403,12 @@ void config_packet(uint8_t* p) {
       c = table_entry(dev);
       if(p[1] == CFG_READY) c->ready = pin; else c->attn = pin;
       pin_init(pin);
+      break;
+    case CFG_ACK:
+      if(!pinref_from(p, pin)) break;
+      c = table_entry(dev);
+      c->ack = pin;
+      if(pin.src) pin_init_output(pin);
       break;
     case CFG_PARAM:
       c = table_entry(dev);
@@ -436,6 +476,25 @@ void device_input(uint8_t dev, uint8_t* pkt) {
 
   send_device_status(dev, value, status,
                      (c && !(pkt[6] & REQ_DONE)) ? c->sbs : NO_SBS, pkt[7]);
+}
+
+// bus ACK line: MCP 2 pin 8 (GPB0)
+void bus_ack_pulse() {
+  mcp2.digitalWrite(8, HIGH);
+  delayMicroseconds(20);
+  mcp2.digitalWrite(8, LOW);
+}
+
+// control packet from the simulator: byte 1 = control bits
+void control_packet(uint8_t* p) {
+  uint8_t control_bits = p[1];
+  if(control_bits & 0x01)        // ACK pulse on the bus ACK line
+    bus_ack_pulse();
+  if(control_bits & 0x02) {      // v2: ACK for one device (byte 2): its own
+    const DeviceConfig* c = device_cfg(p[2] & 0x3F);   // ACK line, else the bus
+    if(c && c->ack.src) ack_pulse(c->ack);
+    else bus_ack_pulse();
+  }
 }
 
 // ATTN lines: report the active edge
@@ -819,15 +878,8 @@ void spiTask(void *parameter) {
         config_packet(packet.data);
       }
       else if(is_control){
-        //process control bits  
-        uint8_t control_bits = packet.data[1];
-    
-        if(control_bits & 0x01) {  
-            // ACK-signal 
-            mcp2.digitalWrite(8, HIGH);
-            delayMicroseconds(20);
-            mcp2.digitalWrite(8, LOW);
-        }
+        //process control bits (v2: see control_packet)
+        control_packet(packet.data);
   
         
       }

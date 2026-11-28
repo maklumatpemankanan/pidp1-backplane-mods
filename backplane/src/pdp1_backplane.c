@@ -72,6 +72,7 @@ static void config_check(PDP1 *pdp);
 static int feed_frame(PDP1 *pdp, int dev, int st, Word value, int seq);
 static Word pf_attn(Word pf);
 static Word pf_attn_mask(void);
+static void device_ack(PDP1 *pdp, int dev);
 static void feed_service(PDP1 *pdp);
 
 static u64
@@ -498,6 +499,7 @@ typedef struct {
 	int handshake;
 	int ack;
 	PinCfg ready, attn;
+	PinCfg ackpin;		// own ACK line, PIN_NONE = the bus ACK line
 	int timeout_ms;
 	int sbs;		// -1 = none
 	int mirror;		// MIRROR_*: also gets the output of a built-in device
@@ -711,8 +713,18 @@ loadfile(const char *path)
 			if(!yesno(v, &d->handshake))
 				fprintf(stderr, "%s:%d: handshake must be yes or no\n", path, lineno);
 		} else if(!strcasecmp(k, "ack")) {
-			if(!yesno(v, &d->ack))
-				fprintf(stderr, "%s:%d: ack must be yes or no\n", path, lineno);
+			// yes: pulse on the bus ACK line; a pin: pulse on that line
+			memset(&d->ackpin, 0, sizeof(d->ackpin));
+			if(!yesno(v, &d->ack)) {
+				if(parsepin(v, &d->ackpin) &&
+				   (d->ackpin.src == PIN_MCP || d->ackpin.src == PIN_GPIO))
+					d->ack = 1;
+				else {
+					memset(&d->ackpin, 0, sizeof(d->ackpin));
+					fprintf(stderr, "%s:%d: ack must be yes, no or a pin, "
+					        "e.g. mcp 2 4 high\n", path, lineno);
+				}
+			}
 		} else if(!strcasecmp(k, "ready")) {
 			if(!parsepin(v, &d->ready))
 				fprintf(stderr, "%s:%d: bad pin '%s', e.g. mcp 2 0 low, gpio 4 high, none\n",
@@ -845,7 +857,9 @@ config_print(void)
 		if(!d->used) continue;
 		fprintf(stderr, "  %02o %-6s handshake=%s%s%s%s%s ready=%s attn=%s timeout=%d sbs=%d  %s\n",
 		        i, d->type == DEV_INPUT ? "input" : "output",
-		        d->handshake ? "yes" : "no", d->ack ? " ack" : "",
+		        d->handshake ? "yes" : "no",
+		        !d->ack ? "" : d->ackpin.src == PIN_MCP ? " ack=mcp" :
+		        d->ackpin.src == PIN_GPIO ? " ack=gpio" : " ack",
 		        d->mirror == MIRROR_TYO ? " mirror=tyo" : d->mirror == MIRROR_PUNCH ? " mirror=punch" : "",
 		        d->feed == FEED_TYI ? " feed=tyi" : "",
 		        d->format == FMT_ASCII ? (d->reversed ? " ascii reversed" : " ascii")
@@ -920,6 +934,9 @@ config_send(PDP1 *pdp)
 		if(d->attn.src == PIN_MCP || d->attn.src == PIN_GPIO)	// pfN: simulator only
 			cfgpacket(pdp, i, ESP32_CFG_ATTN, d->attn.src, d->attn.chip,
 			          d->attn.pin, d->attn.high);
+		if(d->ack && d->ackpin.src)
+			cfgpacket(pdp, i, ESP32_CFG_ACK, d->ackpin.src, d->ackpin.chip,
+			          d->ackpin.pin, d->ackpin.high);
 		cfgpacket(pdp, i, ESP32_CFG_PARAM, d->timeout_ms & 0xFF, d->timeout_ms >> 8,
 		          d->sbs < 0 ? 0xFF : d->sbs, 0);
 	}
@@ -967,7 +984,7 @@ pdp1_backplane_iot(PDP1 *pdp, int pulse, int dev, int nac)
 	else {
 		pdp1_esp32_input(pdp, dev, d->handshake && nac);
 		if(d->ack)
-			pdp1_esp32_send_ack(pdp);
+			device_ack(pdp, dev);
 	}
 	// no handshake: a waiting IOT is done at once
 	if(nac && !d->handshake)
@@ -1067,6 +1084,23 @@ pdp1_backplane_punch(PDP1 *pdp, int line)
 			send_value(pdp, i, line & 0377);
 }
 
+/* ACK pulse for a device: its own ACK line, or the bus ACK line */
+static void
+device_ack(PDP1 *pdp, int dev)
+{
+	uint8_t packet[ESP32_PACKET_SIZE];
+
+	if(!devcfg[dev].ackpin.src) {
+		pdp1_esp32_send_ack(pdp);	// bus ACK line, works with v1d too
+		return;
+	}
+	memset(packet, 0, sizeof(packet));
+	packet[0] = ESP32_CTRL;
+	packet[1] = ESP32_CTRL_DEVACK;
+	packet[2] = dev & 0x3F;
+	esp32_send(pdp, packet);
+}
+
 /* program flag N as an octal mask, as the PDP-1 numbers them */
 static Word
 pfbit(int n)
@@ -1145,7 +1179,7 @@ feed_service(PDP1 *pdp)
 			continue;
 		if(d->feed_ask == 2) {
 			d->feed_ask = 0;
-			pdp1_esp32_send_ack(pdp);
+			device_ack(pdp, i);
 			continue;
 		}
 		d->feed_ask = 0;
