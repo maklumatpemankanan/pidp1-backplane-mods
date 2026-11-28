@@ -81,7 +81,12 @@ const char* pdp1_host = "192.168.178.187";  // pidp1 virtual console (laptop)
 /***************************************************************
 /**              HANDSHAKE CONFIGURATION (v2)                **/
 /***************************************************************
-/*  Devices without an entry work exactly like firmware v1d:
+/*  NOTE: normally you configure the devices in the INI files of the
+    simulator (/opt/pidp1/backplane/devices/*.ini). The simulator sends
+    its table when it connects and replaces this one. This table is only
+    the fallback when there are no INI files.
+
+    Devices without an entry work exactly like firmware v1d:
     data on the bus, CS pulse of 20us, no answer from the device.
 
     READY  (optional) 4-phase handshake with the device:
@@ -226,10 +231,48 @@ MCP23S17* mcp_chip(uint8_t chip) {
   return NULL;
 }
 
+// working table, indexed by device; .dev == 0xFF = no entry.
+// Filled from device_config[] at start; the simulator replaces it with the
+// table from its INI files (backplane/devices/*.ini) when it connects.
+DeviceConfig dev_table[64];
+
 const DeviceConfig* device_cfg(uint8_t dev) {
-  for(const DeviceConfig* c = device_config; c->dev != 0xFF; c++)
-    if(c->dev == dev) return c;
-  return NULL;
+  dev &= 0x3F;
+  return dev_table[dev].dev != 0xFF ? &dev_table[dev] : NULL;
+}
+
+void table_clear() {
+  for(int i = 0; i < 64; i++) {
+    dev_table[i].dev = 0xFF;
+    dev_table[i].ready = NO_PIN;
+    dev_table[i].attn = NO_PIN;
+    dev_table[i].timeout_ms = 100;
+    dev_table[i].sbs = NO_SBS;
+  }
+}
+
+DeviceConfig* table_entry(uint8_t dev) {
+  DeviceConfig* c = &dev_table[dev & 0x3F];
+  if(c->dev == 0xFF) {
+    c->dev = dev & 0x3F;
+    c->ready = NO_PIN;
+    c->attn = NO_PIN;
+    c->timeout_ms = 100;
+    c->sbs = NO_SBS;
+  }
+  return c;
+}
+
+void table_print(const char* from) {
+  Serial.printf("handshake table (%s):\n", from);
+  for(int i = 0; i < 64; i++) {
+    const DeviceConfig* c = &dev_table[i];
+    if(c->dev == 0xFF) continue;
+    Serial.printf("  device %02o ready=%s attn=%s timeout=%dms sbs=%d\n", c->dev,
+                  c->ready.src == PIN_MCP ? "mcp" : c->ready.src == PIN_GPIO ? "gpio" : "none",
+                  c->attn.src == PIN_MCP ? "mcp" : c->attn.src == PIN_GPIO ? "gpio" : "none",
+                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs);
+  }
 }
 
 void pin_init(const PinRef& p) {
@@ -273,12 +316,67 @@ bool wait_pin(const PinRef& p, bool want, uint16_t timeout_ms) {
 }
 
 void handshake_init() {
+  table_clear();
   for(const DeviceConfig* c = device_config; c->dev != 0xFF; c++) {
+    dev_table[c->dev & 0x3F] = *c;
+    dev_table[c->dev & 0x3F].dev = c->dev & 0x3F;
     pin_init(c->ready);
     pin_init(c->attn);
-    Serial.printf("handshake: device %02o ready=%s attn=%s timeout=%dms sbs=%d\n",
-                  c->dev, c->ready.src ? "yes" : "no", c->attn.src ? "yes" : "no",
-                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs);
+  }
+  table_print("firmware");
+}
+
+// config packet from the simulator: byte 0 = 0xC0 | device, byte 1 = command
+#define CFG_READY   0x02
+#define CFG_ATTN    0x04
+#define CFG_PARAM   0x06
+#define CFG_CLEAR   0x08
+#define CFG_COMMIT  0x0A
+
+bool pinref_from(uint8_t* p, PinRef& out) {
+  out = NO_PIN;
+  if(p[2] == PIN_MCP) {
+    if(p[3] > 7 || p[4] > 15 || !mcp_chip(p[3])) {
+      Serial.printf("config: MCP %d pin %d not available\n", p[3], p[4]);
+      return false;
+    }
+  } else if(p[2] == PIN_GPIO) {
+    if(p[4] > 39) return false;
+  } else {
+    return true;             // NONE
+  }
+  out.src = (PinSrc)p[2];
+  out.chip = p[3];
+  out.pin = p[4];
+  out.active_high = p[5] != 0;
+  return true;
+}
+
+void config_packet(uint8_t* p) {
+  uint8_t dev = p[0] & 0x3F;
+  DeviceConfig* c;
+  PinRef pin;
+
+  switch(p[1]) {
+    case CFG_CLEAR:
+      table_clear();
+      break;
+    case CFG_READY:
+    case CFG_ATTN:
+      if(!pinref_from(p, pin)) break;
+      c = table_entry(dev);
+      if(p[1] == CFG_READY) c->ready = pin; else c->attn = pin;
+      pin_init(pin);
+      break;
+    case CFG_PARAM:
+      c = table_entry(dev);
+      c->timeout_ms = p[2] | (p[3] << 8);
+      if(c->timeout_ms == 0) c->timeout_ms = 100;
+      c->sbs = p[4];
+      break;
+    case CFG_COMMIT:
+      table_print("from pidp1");
+      break;
   }
 }
 
@@ -341,8 +439,9 @@ void device_input(uint8_t dev, uint8_t* pkt) {
 // ATTN lines: report the active edge
 void poll_attn() {
   static bool last[64];
-  for(const DeviceConfig* c = device_config; c->dev != 0xFF; c++) {
-    if(!c->attn.src) continue;
+  for(int i = 0; i < 64; i++) {
+    const DeviceConfig* c = &dev_table[i];
+    if(c->dev == 0xFF || !c->attn.src) { last[i] = false; continue; }
     bool a = pin_active(c->attn);
     if(a && !last[c->dev & 0x3F]) {
       PacketData response;
@@ -713,7 +812,11 @@ void spiTask(void *parameter) {
       bool is_output = (packet.data[0] & 0x80) != 0;  //Bit 7 for select output or input
       bool is_control = (packet.data[0] & 0x40) != 0; // Bit 6 controlbit
       
-      if(is_control){
+      if((packet.data[0] & 0xC0) == 0xC0){
+        // v2: device table from the simulator's INI files
+        config_packet(packet.data);
+      }
+      else if(is_control){
         //process control bits  
         uint8_t control_bits = packet.data[1];
     

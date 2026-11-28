@@ -21,22 +21,51 @@ For a quick rebuild after editing the backplane code:
 /opt/pidp1/install/install.sh --recompile
 ```
 
+## Configuring devices - no recompiling
+
+Devices are described in `backplane/devices/*.ini` (see `devices/devices.ini`
+for all keys):
+
+```ini
+[device 14]
+name      = printer
+type      = output        ; output | input
+handshake = yes           ; yes: "iot i 14" waits for DONE, no: wait bit ignored
+ready     = mcp 2 0 low   ; READY line on the backplane, or gpio 4 high, or none
+attn      = none          ; ATTN line, same format
+timeout   = 200           ; READY timeout, ms
+sbs       = none          ; sequence break channel 0-15
+ack       = no            ; input only: ACK pulse after reading
+```
+
+- Every `[device NN]` section makes IOT NN a backplane device; nothing has
+  to be added to `pdp1.c`.
+- The files are read at start and **reloaded within a second whenever one
+  changes**. The READY/ATTN lines, timeouts and break channels are sent to the
+  ESP32 (firmware v2) on connect and after every reload - no reflashing.
+- Device codes the simulator uses itself (e.g. 07, the display) are refused
+  with a message. Errors name file and line. The simulator prints the
+  loaded table on its console: `screen -r pidp1` (leave with Ctrl-A D).
+- No `*.ini` file at all: devices 12 (output) and 13 (input, ACK) are the
+  defaults and the firmware uses its built-in table `device_config[]`.
+- `PDP1_BACKPLANE_DIR` overrides the directory.
+
 ## IOT instructions
 
 | instruction | octal | what happens |
 | ----------- | ----- | ------------ |
-| `iot 12` | 720012 | output: IO (18 bit) + AC (bits 6-17) to backplane device 12, returns at once |
-| `iot i 12` | 730012 | same, but the CPU waits until the device has finished its READY handshake |
-| `iot 13` | 720013 | input: 18 bit value from backplane device 13 into IO (waits up to 50 ms), then ACK pulse |
-| `iot i 13` | 730013 | input with handshake: the CPU waits until the device has valid data, value goes into IO |
-| `iot 3` (tyo) | | IO + AC are also sent to backplane device 03 |
+| `iot NN` | 7200NN | output device: IO (18 bit) + AC (bits 6-17) to the backplane, returns at once |
+| `iot i NN` | 7300NN | same, the CPU waits until the device is DONE (with `handshake = yes`) |
+| `iot NN` | 7200NN | input device: value into IO (waits up to 50 ms) |
+| `iot i NN` | 7300NN | input with handshake: the CPU waits until the device has valid data |
+| `iot 3` (tyo) | | also sent to backplane device 03 (`mirror_tyo`) |
 | `iot 77` | 720077 | status of device `AC & 77` into IO, clears its flags (see below) |
 
 `i` is the PDP-1 wait bit (010000), the same as in DEC's `tyo` = 730003.
 While the CPU waits, the emulator keeps running: lights, display and the
 debugger stay alive. If the device never answers, the firmware reports
 TIMEOUT; if the backplane is gone or runs firmware v1d, the simulator releases
-the IOT after 2 s.
+the IOT after 2 s. With `handshake = no`, `iot i NN` finishes at once.
 
 Status word from `iot 77`:
 
@@ -50,65 +79,24 @@ Status word from `iot 77`:
 Bit 0 is the sign bit, so `spi i` skips if DONE is set:
 
 ```
-	iot 12		/ start output, no waiting
+	iot 14		/ start output, no waiting
 	...		/ do something else
-wt,	law 12
-	iot 77		/ status of device 12
+wt,	law 14
+	iot 77		/ status of device 14
 	spi i		/ skip if DONE
 	jmp wt
 ```
 
-A device with an ATTN line and an `sbs` channel in the firmware table causes a
-sequence break when it raises ATTN (and when a non-waiting IOT to it is DONE).
-That is the way to handle e.g. a keyboard without polling.
+A device with an ATTN line and an `sbs` channel causes a sequence break when
+it raises ATTN (and when a non-waiting IOT to it is DONE). That is the way to
+handle e.g. a keyboard without polling.
 
-## Adding a device
+## Firmware table (fallback)
 
-1. **Simulator** - add a `case` to `iot_pulse()` in
-   `src/blincolnlights/pdp1/pdp1.c`. Free device codes: 010, 014-025, 031,
-   032, 034-047, 057-073, 075, 076 (077 is the status IOT, 63 is reserved
-   on the backplane for the program flags).
-
-   ```c
-	case 014:	// my output device
-		if(pulse)
-			pdp1_esp32_output(pdp, dev, nac);
-		break;
-
-	case 015:	// my input device
-		if(pulse) {
-			pdp1_esp32_input(pdp, dev, nac);
-			pdp1_esp32_send_ack(pdp);	// optional ACK pulse
-		}
-		break;
-   ```
-
-   `nac` is set by the IOT's wait bit; passing it on is all it takes to get
-   the handshake. Then regenerate the patch:
-
-   ```
-   cd /opt/pidp1/src/blincolnlights
-   git diff -- pdp1/main.c pdp1/pdp1.c pdp1/pdp1.h pdp1/Makefile > ../../backplane/blincolnlights-backplane.patch
-   ```
-
-2. **Firmware** - only if the device needs a handshake: add a line to
-   `device_config[]` in `firmware/esp32_pdp1_backplane_v2.ino` (configuration
-   section at the top):
-
-   ```c
-   //  device  READY line                 ATTN line                  timeout_ms  sbs
-       { 014,  MCP_PIN(2, 0, ACTIVE_LOW), NO_PIN,                    100,        NO_SBS },
-       { 015,  MCP_PIN(2, 1, ACTIVE_LOW), MCP_PIN(2, 2, ACTIVE_LOW), 100,        3      },
-   ```
-
-   - `MCP_PIN(chip, pin, level)`: chip 0-7 (7 = optional extra MCP, set
-     `USE_MCP7 true`), pin 0-15 = GPA0-7, GPB0-7. Free: MCP 2 pins 0-7 (GPA)
-     and the extra MCP. Don't use MCP 2 pins 8 (ACK), 9 (old io_select,
-     shares the port with the program flag interrupt) and 10-15 (program flags).
-   - `GPIO_PIN(gpio, level)`: a free GPIO of the WT32-ETH01 (GPIO 34-39 have
-     no pull-ups).
-   - Device numbers in octal with a leading `0`, as in the PDP-1 program.
-   - Devices without an entry behave exactly like firmware v1d.
+`device_config[]` at the top of `firmware/esp32_pdp1_backplane_v2.ino` is only
+used until the simulator sends its table, i.e. when there are no INI files.
+The firmware prints the active table on its serial console. MCP 7, the
+optional extra MCP, needs `USE_MCP7 true` in the firmware.
 
 ## Handshake on the backplane (firmware v2)
 
@@ -140,7 +128,8 @@ While the firmware waits for a READY line, it processes nothing else - keep
 See `src/pdp1_backplane.h`. In short:
 
 - PDP-1 -> ESP32: 8 byte packets. Byte 6 bit 0 = "IOT waits, report DONE",
-  byte 7 = sequence number, echoed back.
+  byte 7 = sequence number, echoed back. Config packets (`0xC0 | device`)
+  carry the device table; firmware v1d ignores them.
 - ESP32 -> PDP-1: `0xAA` ACK for every packet taken, and 8 byte packets: byte 4
   status (DONE, TIMEOUT, ATTN, DATA), byte 5 sequence break channel + 1.
   All packet bytes are <= 0x3F, so ACKs and packets are always told apart.
@@ -157,7 +146,8 @@ See `src/pdp1_backplane.h`. In short:
 - `blincolnlights-backplane.patch` - the hooks in `main.c`, `pdp1.c`,
   `pdp1.h` and `Makefile` of the simulator.
 - `apply_backplane.sh` - applies / reverts / checks the above (`--revert`, `--check`).
-- `firmware/esp32_pdp1_backplane_v2.ino` - ESP32 firmware with handshake table.
+- `devices/*.ini` - device configuration, read at runtime.
+- `firmware/esp32_pdp1_backplane_v2.ino` - ESP32 firmware v2.
 
 The submodule `src/blincolnlights` itself stays the unmodified upstream
 version; the mod is applied on top of it at install time.

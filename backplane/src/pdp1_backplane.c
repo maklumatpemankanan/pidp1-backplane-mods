@@ -7,6 +7,10 @@
 #include <fcntl.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <ctype.h>
+#include <stdlib.h>
 
 /*
  * ESP32 IoT backplane, TCP port 7200.  Protocol: see pdp1_backplane.h.
@@ -62,6 +66,9 @@ static struct {
 	int have_pf;			// backplane has reported its flags
 	Word pf;			// ... and these are they
 } bp;
+
+static void config_send(PDP1 *pdp);
+static void config_check(PDP1 *pdp);
 
 static u64
 now_us(void)
@@ -275,6 +282,7 @@ pdp1_esp32_init(PDP1 *pdp, int fd)
 	nodelay(fd);
 
 	fprintf(stderr, "ESP32 connected on fd %d\n", fd);
+	config_send(pdp);		// device table from the INI files
 }
 
 void
@@ -378,6 +386,8 @@ pdp1_esp32_check_async(PDP1 *pdp)
 {
 	int r = esp32_pump(pdp, 0) > 0;
 
+	config_check(pdp);
+
 	if(bp.wait_active && now_us() >= bp.wait_deadline)
 		wait_finish(pdp, 1);
 	return r;
@@ -390,6 +400,7 @@ pdp1_esp32_poweroff(PDP1 *pdp)
 	// the program flags at the backplane's state instead of the random
 	// power-clear value, so they are right when power comes back
 	esp32_pump(pdp, 0);
+	config_check(pdp);
 	bp.wait_active = 0;
 	if(pdp->esp32_fd >= 0 && bp.have_pf)
 		pdp->pf = bp.pf;
@@ -416,4 +427,429 @@ void
 pdp1_esp32_cleanup(PDP1 *pdp)
 {
 	esp32_disconnect(pdp, "shutdown");
+}
+
+/*
+ * ===========================================================================
+ * Device configuration from INI files, see backplane/README.md
+ *
+ * Every *.ini in BACKPLANE_DIR (env PDP1_BACKPLANE_DIR overrides) is read at
+ * start and again whenever a file changes (checked once a second).  Each
+ * [device NN] section makes IOT NN a backplane device.  The READY/ATTN
+ * lines, timeout and break channel are sent to the ESP32 (firmware v2),
+ * so neither the simulator nor the firmware has to be rebuilt.
+ * ===========================================================================
+ */
+
+#define BACKPLANE_DIR "/opt/pidp1/backplane/devices"
+
+enum { DEV_OUTPUT = 1, DEV_INPUT };
+enum { PIN_NONE = 0, PIN_MCP, PIN_GPIO };
+
+typedef struct {
+	int src, chip, pin, high;
+} PinCfg;
+
+typedef struct {
+	int used;
+	char name[40];
+	int type;
+	int handshake;
+	int ack;
+	PinCfg ready, attn;
+	int timeout_ms;
+	int sbs;		// -1 = none
+} DevCfg;
+
+static DevCfg devcfg[64];
+static int mirror_tyo = 1;
+static int from_files;		// table came from INI files: send it to the ESP32
+static unsigned long cfg_sig;	// signature of the INI files, for reloading
+static u64 cfg_next_check;
+
+// device codes the simulator handles itself; 077 is the status IOT
+static const int builtin_dev[] = {
+	000, 001, 002, 003, 004, 005, 006, 007, 011, 026, 027,
+	030, 033, 050, 051, 052, 053, 054, 055, 056, 074, 077,
+};
+
+static int
+is_builtin(int dev)
+{
+	unsigned i;
+	for(i = 0; i < nelem(builtin_dev); i++)
+		if(builtin_dev[i] == dev)
+			return 1;
+	return 0;
+}
+
+static const char*
+cfgdir(void)
+{
+	const char *d = getenv("PDP1_BACKPLANE_DIR");
+	return d && *d ? d : BACKPLANE_DIR;
+}
+
+static void
+defaults(void)
+{
+	memset(devcfg, 0, sizeof(devcfg));
+	mirror_tyo = 1;
+	// the test devices of the original mod
+	devcfg[012] = (DevCfg){ .used = 1, .name = "test output", .type = DEV_OUTPUT,
+		.handshake = 1, .timeout_ms = 100, .sbs = -1 };
+	devcfg[013] = (DevCfg){ .used = 1, .name = "test input", .type = DEV_INPUT,
+		.handshake = 1, .ack = 1, .timeout_ms = 100, .sbs = -1 };
+}
+
+static char*
+trim(char *p)
+{
+	char *e;
+	while(isspace((unsigned char)*p)) p++;
+	e = p + strlen(p);
+	while(e > p && isspace((unsigned char)e[-1])) *--e = '\0';
+	return p;
+}
+
+static int
+yesno(const char *v, int *out)
+{
+	if(!strcasecmp(v, "yes") || !strcasecmp(v, "on") ||
+	   !strcasecmp(v, "true") || !strcmp(v, "1"))
+		return *out = 1, 1;
+	if(!strcasecmp(v, "no") || !strcasecmp(v, "off") ||
+	   !strcasecmp(v, "false") || !strcmp(v, "0"))
+		return *out = 0, 1;
+	return 0;
+}
+
+/* "none" | "mcp <chip> <pin> [high|low]" | "gpio <n> [high|low]" */
+static int
+parsepin(char *v, PinCfg *pc)
+{
+	char kind[8] = "", lvl[8] = "high";
+	int a = -1, b = -1, n;
+
+	memset(pc, 0, sizeof(*pc));
+	if(!strcasecmp(v, "none") || !*v)
+		return 1;
+	n = sscanf(v, "%7s", kind);
+	if(!strcasecmp(kind, "gpio"))
+		n = sscanf(v, "%7s %d %7s", kind, &a, lvl);	// gpio <n> [level]
+	else
+		n = sscanf(v, "%7s %d %d %7s", kind, &a, &b, lvl);
+	if(!strcasecmp(kind, "mcp") && n >= 3) {
+		if(a < 0 || a > 7 || b < 0 || b > 15)
+			return 0;
+		pc->src = PIN_MCP;
+		pc->chip = a;
+		pc->pin = b;
+		if(n < 4) strcpy(lvl, "high");
+	} else if(!strcasecmp(kind, "gpio") && n >= 2) {
+		if(a < 0 || a > 39)
+			return 0;
+		pc->src = PIN_GPIO;
+		pc->pin = a;
+		if(n < 3) strcpy(lvl, "high");
+	} else
+		return 0;
+	if(!strcasecmp(lvl, "high")) pc->high = 1;
+	else if(!strcasecmp(lvl, "low")) pc->high = 0;
+	else return 0;
+	return 1;
+}
+
+static void
+loadfile(const char *path)
+{
+	FILE *f = fopen(path, "r");
+	char line[256], *p, *k, *v;
+	int lineno = 0, dev = -1, global = 0, b;
+	DevCfg *d = NULL;
+
+	if(f == NULL) {
+		fprintf(stderr, "backplane: can't read %s\n", path);
+		return;
+	}
+	while(fgets(line, sizeof(line), f)) {
+		lineno++;
+		if((p = strpbrk(line, ";#")) != NULL) *p = '\0';
+		p = trim(line);
+		if(!*p) continue;
+
+		if(*p == '[') {
+			char *e = strchr(p, ']');
+			if(e) *e = '\0';
+			p = trim(p+1);
+			global = 0;
+			d = NULL;
+			if(!strcasecmp(p, "backplane")) {
+				global = 1;
+				continue;
+			}
+			if(!strncasecmp(p, "device", 6)) p = trim(p+6);
+			dev = strtol(p, &e, 8);
+			if(e == p || *e || dev < 0 || dev > 076) {
+				fprintf(stderr, "%s:%d: bad section [%s], use [device 14] (octal 0-76)\n",
+				        path, lineno, p);
+				continue;
+			}
+			if(is_builtin(dev)) {
+				fprintf(stderr, "%s:%d: device %02o is used by the simulator, ignored\n",
+				        path, lineno, dev);
+				continue;
+			}
+			d = &devcfg[dev];
+			if(d->used && from_files)
+				fprintf(stderr, "%s:%d: device %02o defined twice\n", path, lineno, dev);
+			memset(d, 0, sizeof(*d));
+			d->used = 1;
+			d->type = DEV_OUTPUT;
+			d->handshake = 1;
+			d->timeout_ms = 100;
+			d->sbs = -1;
+			from_files = 1;
+			continue;
+		}
+
+		if((v = strchr(p, '=')) == NULL) {
+			fprintf(stderr, "%s:%d: expected key = value\n", path, lineno);
+			continue;
+		}
+		*v++ = '\0';
+		k = trim(p);
+		v = trim(v);
+
+		if(global) {
+			if(!strcasecmp(k, "mirror_tyo") && yesno(v, &b))
+				mirror_tyo = b;
+			else
+				fprintf(stderr, "%s:%d: unknown [backplane] key %s\n", path, lineno, k);
+			continue;
+		}
+		if(d == NULL)
+			continue;	// inside an ignored section
+
+		if(!strcasecmp(k, "name"))
+			snprintf(d->name, sizeof(d->name), "%s", v);
+		else if(!strcasecmp(k, "type")) {
+			if(!strcasecmp(v, "output") || !strcasecmp(v, "out")) d->type = DEV_OUTPUT;
+			else if(!strcasecmp(v, "input") || !strcasecmp(v, "in")) d->type = DEV_INPUT;
+			else fprintf(stderr, "%s:%d: type must be output or input\n", path, lineno);
+		} else if(!strcasecmp(k, "handshake")) {
+			if(!yesno(v, &d->handshake))
+				fprintf(stderr, "%s:%d: handshake must be yes or no\n", path, lineno);
+		} else if(!strcasecmp(k, "ack")) {
+			if(!yesno(v, &d->ack))
+				fprintf(stderr, "%s:%d: ack must be yes or no\n", path, lineno);
+		} else if(!strcasecmp(k, "ready")) {
+			if(!parsepin(v, &d->ready))
+				fprintf(stderr, "%s:%d: bad pin '%s', e.g. mcp 2 0 low, gpio 4 high, none\n",
+				        path, lineno, v);
+		} else if(!strcasecmp(k, "attn")) {
+			if(!parsepin(v, &d->attn))
+				fprintf(stderr, "%s:%d: bad pin '%s', e.g. mcp 2 1 low, gpio 4 high, none\n",
+				        path, lineno, v);
+		} else if(!strcasecmp(k, "timeout")) {
+			int t = atoi(v);
+			if(t < 1 || t > 2000)
+				fprintf(stderr, "%s:%d: timeout must be 1-2000 ms\n", path, lineno);
+			else
+				d->timeout_ms = t;
+		} else if(!strcasecmp(k, "sbs")) {
+			if(!strcasecmp(v, "none"))
+				d->sbs = -1;
+			else if(atoi(v) >= 0 && atoi(v) <= 15 && isdigit((unsigned char)*v))
+				d->sbs = atoi(v);
+			else
+				fprintf(stderr, "%s:%d: sbs must be 0-15 or none\n", path, lineno);
+		} else
+			fprintf(stderr, "%s:%d: unknown key %s\n", path, lineno, k);
+	}
+	fclose(f);
+}
+
+static int
+isini(const char *n)
+{
+	size_t l = strlen(n);
+	return n[0] != '.' && l > 4 && !strcasecmp(n + l - 4, ".ini");
+}
+
+static int
+namecmp(const void *a, const void *b)
+{
+	return strcmp(*(char**)a, *(char**)b);
+}
+
+/* changes whenever a file is added, removed or modified */
+static unsigned long
+signature(void)
+{
+	DIR *dp = opendir(cfgdir());
+	struct dirent *de;
+	struct stat st;
+	char path[512];
+	unsigned long sig = 1;
+	const char *c;
+
+	if(dp == NULL)
+		return 0;
+	while((de = readdir(dp)) != NULL) {
+		if(!isini(de->d_name))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", cfgdir(), de->d_name);
+		if(stat(path, &st) != 0)
+			continue;
+		for(c = de->d_name; *c; c++)
+			sig = sig*31 + (unsigned char)*c;
+		sig += (unsigned long)st.st_mtime*7 + (unsigned long)st.st_size*13;
+	}
+	closedir(dp);
+	return sig;
+}
+
+static void
+config_print(void)
+{
+	int i;
+	fprintf(stderr, "backplane: %s devices (%s):\n",
+	        from_files ? "configured" : "default", from_files ? cfgdir() : "no INI files");
+	for(i = 0; i < 64; i++) {
+		DevCfg *d = &devcfg[i];
+		if(!d->used) continue;
+		fprintf(stderr, "  %02o %-6s handshake=%s%s ready=%s attn=%s timeout=%d sbs=%d  %s\n",
+		        i, d->type == DEV_INPUT ? "input" : "output",
+		        d->handshake ? "yes" : "no", d->ack ? " ack" : "",
+		        d->ready.src == PIN_MCP ? "mcp" : d->ready.src == PIN_GPIO ? "gpio" : "none",
+		        d->attn.src == PIN_MCP ? "mcp" : d->attn.src == PIN_GPIO ? "gpio" : "none",
+		        d->timeout_ms, d->sbs, d->name);
+	}
+}
+
+void
+pdp1_backplane_load(void)
+{
+	DIR *dp;
+	struct dirent *de;
+	char *names[256], path[512];
+	int n = 0, i;
+
+	defaults();
+	from_files = 0;
+	cfg_sig = signature();
+
+	if((dp = opendir(cfgdir())) != NULL) {
+		while((de = readdir(dp)) != NULL && n < (int)nelem(names))
+			if(isini(de->d_name))
+				names[n++] = strdup(de->d_name);
+		closedir(dp);
+	}
+	if(n > 0) {
+		// any INI file replaces the defaults, even one without devices
+		memset(devcfg, 0, sizeof(devcfg));
+		from_files = 1;
+		qsort(names, n, sizeof(names[0]), namecmp);
+		for(i = 0; i < n; i++) {
+			snprintf(path, sizeof(path), "%s/%s", cfgdir(), names[i]);
+			loadfile(path);
+			free(names[i]);
+		}
+	}
+	config_print();
+}
+
+/* config packet: byte 0 = 0xC0 | device, byte 1 = command (bit 0 always 0,
+ * so firmware v1d sees a control packet without ACK and ignores it) */
+static void
+cfgpacket(PDP1 *pdp, int dev, int cmd, int b2, int b3, int b4, int b5)
+{
+	uint8_t p[ESP32_PACKET_SIZE];
+	memset(p, 0, sizeof(p));
+	p[0] = 0xC0 | (dev & 0x3F);
+	p[1] = cmd;
+	p[2] = b2; p[3] = b3; p[4] = b4; p[5] = b5;
+	esp32_send(pdp, p);
+}
+
+static void
+config_send(PDP1 *pdp)
+{
+	int i;
+
+	if(pdp->esp32_fd < 0 || !from_files)
+		return;		// no INI files: the firmware keeps its own table
+	cfgpacket(pdp, 0, ESP32_CFG_CLEAR, 0, 0, 0, 0);
+	for(i = 0; i < 64; i++) {
+		DevCfg *d = &devcfg[i];
+		if(!d->used)
+			continue;
+		if(d->handshake && d->ready.src)
+			cfgpacket(pdp, i, ESP32_CFG_READY, d->ready.src, d->ready.chip,
+			          d->ready.pin, d->ready.high);
+		if(d->attn.src)
+			cfgpacket(pdp, i, ESP32_CFG_ATTN, d->attn.src, d->attn.chip,
+			          d->attn.pin, d->attn.high);
+		cfgpacket(pdp, i, ESP32_CFG_PARAM, d->timeout_ms & 0xFF, d->timeout_ms >> 8,
+		          d->sbs < 0 ? 0xFF : d->sbs, 0);
+	}
+	cfgpacket(pdp, 0, ESP32_CFG_COMMIT, 0, 0, 0, 0);
+	fprintf(stderr, "backplane: device table sent to ESP32\n");
+}
+
+/* once a second: reload the INI files if they changed */
+static void
+config_check(PDP1 *pdp)
+{
+	u64 t = now_us();
+	unsigned long sig;
+
+	if(t < cfg_next_check)
+		return;
+	cfg_next_check = t + 1000000;
+	sig = signature();
+	if(sig == cfg_sig)
+		return;
+	fprintf(stderr, "backplane: INI files changed, reloading\n");
+	pdp1_backplane_load();
+	config_send(pdp);
+}
+
+/* called from iot_pulse() for every IOT the simulator doesn't know */
+int
+pdp1_backplane_iot(PDP1 *pdp, int pulse, int dev, int nac)
+{
+	DevCfg *d;
+
+	if(dev == 077) {		// status of device AC&77
+		if(pulse)
+			IO = pdp1_esp32_status(pdp, AC & 077);
+		return 1;
+	}
+	if(dev < 0 || dev > 076 || !devcfg[dev].used)
+		return 0;
+	if(!pulse)
+		return 1;
+
+	d = &devcfg[dev];
+	if(d->type == DEV_OUTPUT)
+		pdp1_esp32_output(pdp, dev, d->handshake && nac);
+	else {
+		pdp1_esp32_input(pdp, dev, d->handshake && nac);
+		if(d->ack)
+			pdp1_esp32_send_ack(pdp);
+	}
+	// no handshake: a waiting IOT is done at once
+	if(nac && !d->handshake)
+		pdp->ios = 1;
+	return 1;
+}
+
+/* tyo: mirror the character to backplane device 03? */
+void
+pdp1_backplane_tyo(PDP1 *pdp)
+{
+	if(mirror_tyo)
+		pdp1_esp32_output(pdp, 003, 0);
 }

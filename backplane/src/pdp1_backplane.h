@@ -41,6 +41,19 @@ typedef struct PDP1 PDP1;
 #define ESP32_ST_ATTN     0x04	// device asks for attention (ATTN line)
 #define ESP32_ST_DATA     0x08	// bytes 1-3 hold an input value
 
+// config packets, PDP-1 -> ESP32: byte 0 = 0xC0 | device, byte 1 = command
+// (bit 0 of the command is always 0: firmware v1d ignores these packets)
+//   CLEAR   forget the whole device table
+//   READY   byte 2 = source (1 MCP, 2 GPIO), 3 = MCP chip, 4 = pin, 5 = 1 active high
+//   ATTN    same layout
+//   PARAM   byte 2-3 = timeout ms (low, high), byte 4 = sbs channel or 0xFF
+//   COMMIT  table complete
+#define ESP32_CFG_CLEAR   0x08
+#define ESP32_CFG_READY   0x02
+#define ESP32_CFG_ATTN    0x04
+#define ESP32_CFG_PARAM   0x06
+#define ESP32_CFG_COMMIT  0x0A
+
 // control bits, PDP-1 -> ESP32 control packet byte 1
 #define ESP32_CTRL_ACK    0x01	// ACK pulse on the backplane
 
@@ -74,6 +87,15 @@ int pdp1_esp32_send_control(PDP1 *pdp, uint8_t control_bits);
 
 // Close the ESP32 connection
 void pdp1_esp32_cleanup(PDP1 *pdp);
+
+// read backplane/devices/*.ini (called at start, reloaded on change)
+void pdp1_backplane_load(void);
+
+// iot_pulse() hook for IOTs the simulator doesn't know; 1 = handled
+int pdp1_backplane_iot(PDP1 *pdp, int pulse, int dev, int nac);
+
+// tyo hook: mirror the character to backplane device 03 if configured
+void pdp1_backplane_tyo(PDP1 *pdp);
 
 // in pdp1.c: request a sequence break on a channel
 void pdp1_backplane_break(PDP1 *pdp, int chan);
