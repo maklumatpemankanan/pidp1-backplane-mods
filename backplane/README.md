@@ -36,6 +36,9 @@ attn      = none          ; ATTN line, same format
 timeout   = 200           ; READY timeout, ms
 sbs       = none          ; sequence break channel 0-15
 ack       = no            ; input only: ACK pulse after reading
+mirror    = none          ; output only: tyo | punch, see below
+feed      = none          ; input only: tyi, see below
+format    = fiodec        ; fiodec | ascii, for mirror and feed
 ```
 
 - Every `[device NN]` section makes IOT NN a backplane device; nothing has
@@ -49,6 +52,51 @@ ack       = no            ; input only: ACK pulse after reading
 - No `*.ini` file at all: devices 12 (output) and 13 (input, ACK) are the
   defaults and the firmware uses its built-in table `device_config[]`.
 - `PDP1_BACKPLANE_DIR` overrides the directory.
+
+## Using devices in parallel: printer, keyboard
+
+A backplane device can work **alongside** a built-in device; PDP-1 programs
+keep using `tyo`/`tyi` and need no change:
+
+```ini
+[device 14]
+name    = dot matrix printer
+type    = output
+mirror  = tyo          ; gets every character the typewriter prints
+format  = ascii        ; converted from FIO-DEC, see below
+newline = crlf         ; crlf | lf | cr
+handshake = yes
+ready   = mcp 2 0 high ; Centronics BUSY: high = took the data, low = done
+timeout = 500
+
+[device 15]
+name    = FIO-DEC keyboard
+type    = input
+feed    = tyi          ; key codes go into the typewriter input
+format  = fiodec       ; fiodec: the card sends FIO-DEC codes (also 072/074 shifts)
+                       ; ascii:  the card sends ASCII, converted like telnet input
+attn    = mcp 2 1 low  ; "key pressed" - required
+ack     = yes          ; ACK pulse after the code was read
+```
+
+- `mirror = tyo`: every character `tyo` accepts is also sent to the device.
+  `format = fiodec` sends the 6-bit code (IO bits 12-17) as it is;
+  `format = ascii` keeps track of upper/lower case, drops the shift and
+  colour codes, turns carriage return into `newline` and sends one ASCII byte
+  (IO bits 10-17) per character. PDP-1 characters ASCII doesn't have are
+  replaced as on the telnet typewriter: `·`→`@`, `‾`→`` ` ``, `⊃`→`#`, `∨`→`!`,
+  `∧`→`&`, `↑`→`^`, `→`→`\`, `×`→`*`.
+- `mirror = punch`: every line `ppa`/`ppb` punches is also sent (8 bits).
+- `feed = tyi`: when the device raises ATTN, the simulator reads it and
+  types the key into the typewriter, exactly like a key on the telnet
+  typewriter (port 1041): case shift codes are added for ASCII, the key is
+  echoed to every telnet client, the program sees it with `tyi` and program
+  flag 1 / the typewriter break as usual. The keyboard has to hold the code
+  until it is read; `ack = yes` tells it when.
+- The telnet typewriter, mirrors and feeds all work at the same time. Several
+  mirrors (e.g. printer and a display) are fine.
+- `mirror_tyo = yes` in `[backplane]` additionally sends raw IO/AC to device 03,
+  as in the first version of the mod.
 
 ## IOT instructions
 
@@ -163,6 +211,11 @@ backplane/apply_backplane.sh --check
 
 If `--check` reports that the patch no longer fits, upstream changed the
 simulator around the hooks: apply the changes by hand in
-`src/blincolnlights/pdp1/` and regenerate the patch (command above).
+`src/blincolnlights/pdp1/` and regenerate the patch:
+
+```
+cd /opt/pidp1/src/blincolnlights
+git diff -- pdp1/main.c pdp1/pdp1.c pdp1/pdp1.h pdp1/Makefile pdp1/typtelnet.c > ../../backplane/blincolnlights-backplane.patch
+```
 
 Patch last verified against blincolnlights commit `412c142` (2026-08-18).

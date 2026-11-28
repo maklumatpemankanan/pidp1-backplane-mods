@@ -69,6 +69,8 @@ static struct {
 
 static void config_send(PDP1 *pdp);
 static void config_check(PDP1 *pdp);
+static int feed_frame(PDP1 *pdp, int dev, int st, Word value, int seq);
+static void feed_service(PDP1 *pdp);
 
 static u64
 now_us(void)
@@ -146,6 +148,10 @@ esp32_frame(PDP1 *pdp, uint8_t *p)
 
 	// device flags for iot 77
 	bp.status[dev] |= st & (ESP32_ST_DONE|ESP32_ST_TIMEOUT|ESP32_ST_ATTN);
+
+	// keyboard & co: ATTN -> read the device, its answer -> typewriter
+	if(feed_frame(pdp, dev, st, value, seq))
+		return;
 
 	// synchronous input waiting for exactly this answer?
 	if((st & ESP32_ST_DATA) && dev == bp.sync_dev &&
@@ -387,6 +393,7 @@ pdp1_esp32_check_async(PDP1 *pdp)
 	int r = esp32_pump(pdp, 0) > 0;
 
 	config_check(pdp);
+	feed_service(pdp);
 
 	if(bp.wait_active && now_us() >= bp.wait_deadline)
 		wait_finish(pdp, 1);
@@ -459,7 +466,19 @@ typedef struct {
 	PinCfg ready, attn;
 	int timeout_ms;
 	int sbs;		// -1 = none
+	int mirror;		// MIRROR_*: also gets the output of a built-in device
+	int feed;		// FEED_*: input goes into a built-in device
+	int format;		// FMT_FIODEC or FMT_ASCII
+	int newline;		// NL_*, ASCII only
+	int ucase;		// ASCII conversion: FIO-DEC case shift state
+	int feed_seq;		// feed: sequence number of the pending read, 0 = none
+	int feed_ask;		// feed: ATTN seen, read the device
 } DevCfg;
+
+enum { MIRROR_NONE = 0, MIRROR_TYO, MIRROR_PUNCH };
+enum { FEED_NONE = 0, FEED_TYI };
+enum { FMT_FIODEC = 0, FMT_ASCII };
+enum { NL_CRLF = 0, NL_LF, NL_CR };
 
 static DevCfg devcfg[64];
 static int mirror_tyo = 1;
@@ -657,6 +676,24 @@ loadfile(const char *path)
 				fprintf(stderr, "%s:%d: timeout must be 1-2000 ms\n", path, lineno);
 			else
 				d->timeout_ms = t;
+		} else if(!strcasecmp(k, "mirror")) {
+			if(!strcasecmp(v, "tyo")) d->mirror = MIRROR_TYO;
+			else if(!strcasecmp(v, "punch")) d->mirror = MIRROR_PUNCH;
+			else if(!strcasecmp(v, "none")) d->mirror = MIRROR_NONE;
+			else fprintf(stderr, "%s:%d: mirror must be tyo, punch or none\n", path, lineno);
+		} else if(!strcasecmp(k, "feed")) {
+			if(!strcasecmp(v, "tyi")) d->feed = FEED_TYI;
+			else if(!strcasecmp(v, "none")) d->feed = FEED_NONE;
+			else fprintf(stderr, "%s:%d: feed must be tyi or none\n", path, lineno);
+		} else if(!strcasecmp(k, "format")) {
+			if(!strcasecmp(v, "fiodec")) d->format = FMT_FIODEC;
+			else if(!strcasecmp(v, "ascii")) d->format = FMT_ASCII;
+			else fprintf(stderr, "%s:%d: format must be fiodec or ascii\n", path, lineno);
+		} else if(!strcasecmp(k, "newline")) {
+			if(!strcasecmp(v, "crlf")) d->newline = NL_CRLF;
+			else if(!strcasecmp(v, "lf")) d->newline = NL_LF;
+			else if(!strcasecmp(v, "cr")) d->newline = NL_CR;
+			else fprintf(stderr, "%s:%d: newline must be crlf, lf or cr\n", path, lineno);
 		} else if(!strcasecmp(k, "sbs")) {
 			if(!strcasecmp(v, "none"))
 				d->sbs = -1;
@@ -668,6 +705,22 @@ loadfile(const char *path)
 			fprintf(stderr, "%s:%d: unknown key %s\n", path, lineno, k);
 	}
 	fclose(f);
+
+	for(dev = 0; dev < 64; dev++) {
+		d = &devcfg[dev];
+		if(!d->used) continue;
+		if(d->mirror && d->type != DEV_OUTPUT) {
+			fprintf(stderr, "%s: device %02o: mirror needs type = output\n", path, dev);
+			d->mirror = MIRROR_NONE;
+		}
+		if(d->feed && d->type != DEV_INPUT) {
+			fprintf(stderr, "%s: device %02o: feed needs type = input\n", path, dev);
+			d->feed = FEED_NONE;
+		}
+		if(d->feed && !d->attn.src)
+			fprintf(stderr, "%s: device %02o: feed needs an attn line, "
+			        "else it can't say a key was pressed\n", path, dev);
+	}
 }
 
 static int
@@ -719,9 +772,12 @@ config_print(void)
 	for(i = 0; i < 64; i++) {
 		DevCfg *d = &devcfg[i];
 		if(!d->used) continue;
-		fprintf(stderr, "  %02o %-6s handshake=%s%s ready=%s attn=%s timeout=%d sbs=%d  %s\n",
+		fprintf(stderr, "  %02o %-6s handshake=%s%s%s%s%s ready=%s attn=%s timeout=%d sbs=%d  %s\n",
 		        i, d->type == DEV_INPUT ? "input" : "output",
 		        d->handshake ? "yes" : "no", d->ack ? " ack" : "",
+		        d->mirror == MIRROR_TYO ? " mirror=tyo" : d->mirror == MIRROR_PUNCH ? " mirror=punch" : "",
+		        d->feed == FEED_TYI ? " feed=tyi" : "",
+		        d->format == FMT_ASCII ? " ascii" : "",
 		        d->ready.src == PIN_MCP ? "mcp" : d->ready.src == PIN_GPIO ? "gpio" : "none",
 		        d->attn.src == PIN_MCP ? "mcp" : d->attn.src == PIN_GPIO ? "gpio" : "none",
 		        d->timeout_ms, d->sbs, d->name);
@@ -846,10 +902,126 @@ pdp1_backplane_iot(PDP1 *pdp, int pulse, int dev, int nac)
 	return 1;
 }
 
-/* tyo: mirror the character to backplane device 03? */
-void
-pdp1_backplane_tyo(PDP1 *pdp)
+/* send a value (instead of IO/AC) to an output device, no waiting */
+static void
+send_value(PDP1 *pdp, int dev, Word value)
 {
+	uint8_t packet[ESP32_PACKET_SIZE];
+
+	memset(packet, 0, sizeof(packet));
+	packet[0] = (dev & 0x3F) | ESP32_DIR_OUTPUT;
+	packet[1] = (value >> 12) & 0x3F;
+	packet[2] = (value >> 6) & 0x3F;
+	packet[3] = value & 0x3F;
+	packet[7] = nextseq();
+	esp32_send(pdp, packet);
+}
+
+/* FIO-DEC (with case) -> ASCII; the PDP-1 characters ASCII doesn't have
+ * get the replacements the telnet typewriter uses for input */
+static const char fio2asc[2][64] = {
+	// lower case
+	{ ' ','1','2','3','4','5','6','7','8','9', 0,  0,  0,  0,  0,  0,
+	  '0','/','s','t','u','v','w','x','y','z', 0, ',', 0,  0, '\t',0,
+	  '@','j','k','l','m','n','o','p','q','r', 0,  0, '-',')','`','(',
+	   0, 'a','b','c','d','e','f','g','h','i', 0, '.', 0,'\b', 0,  0 },
+	// upper case
+	{ ' ','"','\'','~','#','!','&','<','>','^', 0,  0,  0,  0,  0,  0,
+	  '\\','?','S','T','U','V','W','X','Y','Z', 0, '=', 0,  0, '\t',0,
+	  '_','J','K','L','M','N','O','P','Q','R', 0,  0, '+',']','|','[',
+	   0, 'A','B','C','D','E','F','G','H','I', 0, '*', 0,'\b', 0,  0 },
+};
+
+static void
+mirror_char(PDP1 *pdp, int dev, DevCfg *d, int c)
+{
+	int a;
+
+	if(d->format == FMT_FIODEC) {
+		send_value(pdp, dev, c & 077);
+		return;
+	}
+	c &= 077;
+	if(c == 072) { d->ucase = 0; return; }	// lower case
+	if(c == 074) { d->ucase = 1; return; }	// upper case
+	if(c == 077) {				// carriage return
+		if(d->newline != NL_LF) send_value(pdp, dev, '\r');
+		if(d->newline != NL_CR) send_value(pdp, dev, '\n');
+		return;
+	}
+	a = fio2asc[d->ucase][c];
+	if(a)					// 034/035 (colour) etc. print nothing
+		send_value(pdp, dev, a);
+}
+
+/* tyo accepted a character */
+void
+pdp1_backplane_tyo(PDP1 *pdp, int c)
+{
+	int i;
+
 	if(mirror_tyo)
-		pdp1_esp32_output(pdp, 003, 0);
+		pdp1_esp32_output(pdp, 003, 0);		// raw IO + AC, as always
+	for(i = 0; i < 64; i++)
+		if(devcfg[i].used && devcfg[i].mirror == MIRROR_TYO)
+			mirror_char(pdp, i, &devcfg[i], c);
+}
+
+/* ppa/ppb: the line that gets punched */
+void
+pdp1_backplane_punch(PDP1 *pdp, int line)
+{
+	int i;
+
+	for(i = 0; i < 64; i++)
+		if(devcfg[i].used && devcfg[i].mirror == MIRROR_PUNCH)
+			send_value(pdp, i, line & 0377);
+}
+
+/* called for every packet from a device; 1 = it was for a feed */
+static int
+feed_frame(PDP1 *pdp, int dev, int st, Word value, int seq)
+{
+	DevCfg *d = &devcfg[dev];
+
+	if(!d->used || !d->feed)
+		return 0;
+	if(st & ESP32_ST_ATTN) {
+		d->feed_ask = 1;	// read it from feed_service(), not from here
+		return 0;		// iot 77 still sees ATTN
+	}
+	if(!(st & ESP32_ST_DATA) || seq == 0 || seq != d->feed_seq)
+		return 0;		// someone else's answer
+	d->feed_seq = 0;
+	if(d->format == FMT_ASCII)
+		typtelnet_inject('a', value & 0177);
+	else
+		typtelnet_inject('f', value & 077);
+	if(d->ack)
+		d->feed_ask = 2;	// ACK pulse, also from feed_service()
+	return 1;
+}
+
+/* outside the packet parser, so sending is safe here */
+static void
+feed_service(PDP1 *pdp)
+{
+	uint8_t request[ESP32_PACKET_SIZE];
+	int i;
+
+	for(i = 0; i < 64; i++) {
+		DevCfg *d = &devcfg[i];
+		if(!d->used || !d->feed || !d->feed_ask)
+			continue;
+		if(d->feed_ask == 2) {
+			d->feed_ask = 0;
+			pdp1_esp32_send_ack(pdp);
+			continue;
+		}
+		d->feed_ask = 0;
+		memset(request, 0, sizeof(request));
+		request[0] = (i & 0x3F) | ESP32_DIR_INPUT;
+		request[7] = d->feed_seq = nextseq();
+		esp32_send(pdp, request);
+	}
 }

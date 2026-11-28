@@ -84,7 +84,7 @@ index f26a3aa..c62e245 100644
  		readmem("coremem", memp, memsz);
  
 diff --git a/pdp1/pdp1.c b/pdp1/pdp1.c
-index e32ed76..3fa0832 100644
+index e32ed76..1e5d735 100644
 --- a/pdp1/pdp1.c
 +++ b/pdp1/pdp1.c
 @@ -1,6 +1,7 @@
@@ -95,16 +95,25 @@ index e32ed76..3fa0832 100644
  #include <unistd.h>
  #include <fcntl.h>
  
-@@ -1537,6 +1538,8 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
+@@ -1536,6 +1537,8 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
+ 				pdp->tyo = 1;
  				pdp->tb |= IO & 077;
  				pdp->typ_time = pdp->simtime + TYODLY;
++				// ESP32 backplane: mirror the character
++				pdp1_backplane_tyo(pdp, IO & 077);
  			}
-+			// ESP32 backplane: mirror tyo to backplane device 003
-+			pdp1_backplane_tyo(pdp);
+ 		}
+ 		break;
+@@ -1561,6 +1564,8 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
+ 				pdp->pb |= IO & 0377;
+ 			else
+ 				pdp->pb |= 0200 | (IO >> 12)&077;
++			// ESP32 backplane: mirror the punched line
++			pdp1_backplane_punch(pdp, pdp->pb);
  		}
  		break;
  
-@@ -1729,6 +1732,9 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
+@@ -1729,6 +1734,9 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
  		break;
  
  	default:
@@ -114,7 +123,7 @@ index e32ed76..3fa0832 100644
  		printf("unknown IOT %06o\n", MB);
  		break;
  	}
-@@ -1758,6 +1764,14 @@ req(PDP1 *pdp, int chan)
+@@ -1758,6 +1766,14 @@ req(PDP1 *pdp, int chan)
  		pdp->b2 = 1;
  }
  
@@ -143,3 +152,84 @@ index 0e8c162..9eda08a 100644
  	// Debug state, and it lives at the END of this struct on purpose:
  	// the out-of-tree shm patch memcpy's PDP1 into /dev/shm/pidp1 and
  	// the Python tools read it by hardcoded byte offset (core[] at 40,
+diff --git a/pdp1/typtelnet.c b/pdp1/typtelnet.c
+index 62b22ba..744251b 100644
+--- a/pdp1/typtelnet.c
++++ b/pdp1/typtelnet.c
+@@ -7,6 +7,7 @@
+ #include <poll.h>
+ #include <sys/socket.h>
+ #include <pthread.h>
++#include <fcntl.h>
+ 
+ enum {
+ 	SE = 240,
+@@ -247,6 +248,20 @@ dropclient(int i)
+ static int typport;
+ static int typfd;
+ 
++/* ESP32 backplane: keys from a backplane keyboard come in over this pipe
++ * as {kind, char} pairs ('a' = ASCII, 'f' = FIO-DEC) and are handled here,
++ * on the typewriter thread, exactly like telnet input - including the case
++ * shift and the echo to every telnet client */
++static int injectfd[2] = { -1, -1 };
++
++void
++typtelnet_inject(int kind, int c)
++{
++	char b[2] = { (char)kind, (char)c };
++	if(injectfd[1] >= 0)
++		write(injectfd[1], b, 2);
++}
++
+ /* One poll loop for the listening socket, the emulator's end of the
+  * typewriter, and every telnet client: output fans out to all of them,
+  * input from any of them goes to the machine.  This is what makes
+@@ -254,7 +269,7 @@ static int typfd;
+ void*
+ telthread(void *arg)
+ {
+-	struct pollfd pfd[MAXTYP+2];
++	struct pollfd pfd[MAXTYP+3];
+ 	int lisfd, telfd, i, n, np;
+ 	char c;
+ 
+@@ -276,6 +291,12 @@ telthread(void *arg)
+ 			pfd[i+2].revents = 0;
+ 		}
+ 		np = nclients+2;
++		if(injectfd[0] >= 0) {
++			pfd[np].fd = injectfd[0];
++			pfd[np].events = POLLIN;
++			pfd[np].revents = 0;
++			np++;
++		}
+ 
+ 		if(poll(pfd, np, -1) < 0) {
+ 			perror("error poll");
+@@ -330,6 +351,17 @@ telthread(void *arg)
+ 			c &= 0177;	// needed?
+ 			getascii(c, typfd, -1);
+ 		}
++
++		/* keys from the backplane */
++		if(injectfd[0] >= 0 && (pfd[np-1].revents & POLLIN)) {
++			char b[2];
++			if(read(injectfd[0], b, 2) == 2) {
++				if(b[0] == 'a')
++					getascii(b[1] & 0177, typfd, -1);
++				else
++					getfio(b[1] & 077, typfd, -1);
++			}
++		}
+ 	}
+ }
+ 
+@@ -339,5 +371,7 @@ typtelnet(int port, int fd)
+ 	pthread_t th;
+ 	typport = port;
+ 	typfd = fd;
++	if(pipe(injectfd) == 0)
++		fcntl(injectfd[1], F_SETFL, O_NONBLOCK);
+ 	pthread_create(&th, NULL, telthread, NULL);
+ }

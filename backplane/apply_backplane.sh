@@ -10,7 +10,8 @@
 #
 # Contents:
 #   src/pdp1_backplane.c|h            new files, copied to pdp1/
-#   blincolnlights-backplane.patch    changes to main.c, pdp1.c, pdp1.h, Makefile
+#   blincolnlights-backplane.patch    changes to main.c, pdp1.c, pdp1.h, Makefile,
+#                                     typtelnet.c
 #
 # Exit: 0 = OK, 1 = patch does not fit the upstream sources (anymore).
 

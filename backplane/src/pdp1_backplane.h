@@ -94,8 +94,14 @@ void pdp1_backplane_load(void);
 // iot_pulse() hook for IOTs the simulator doesn't know; 1 = handled
 int pdp1_backplane_iot(PDP1 *pdp, int pulse, int dev, int nac);
 
-// tyo hook: mirror the character to backplane device 03 if configured
-void pdp1_backplane_tyo(PDP1 *pdp);
+// tyo accepted character c: mirror it to the backplane devices
+void pdp1_backplane_tyo(PDP1 *pdp, int c);
+
+// ppa/ppb: mirror the punched line to the backplane devices
+void pdp1_backplane_punch(PDP1 *pdp, int line);
+
+// in typtelnet.c: a key from a backplane keyboard ('a' ASCII, 'f' FIO-DEC)
+void typtelnet_inject(int kind, int c);
 
 // in pdp1.c: request a sequence break on a channel
 void pdp1_backplane_break(PDP1 *pdp, int chan);
