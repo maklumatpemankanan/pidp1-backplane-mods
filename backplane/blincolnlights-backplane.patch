@@ -1,0 +1,147 @@
+diff --git a/pdp1/Makefile b/pdp1/Makefile
+index 526420a..966a9db 100644
+--- a/pdp1/Makefile
++++ b/pdp1/Makefile
+@@ -3,8 +3,8 @@ LIBS=-lpthread -lm -lSDL2
+ 
+ all: pdp1_b18 pdp1
+ 
+-pdp1_b18: main.c panelb18.c pdp1.c dbg.c typtelnet.c audio.c ../common.c ../pollfd.c ../netsvc.c
++pdp1_b18: main.c panelb18.c pdp1.c pdp1_backplane.c dbg.c typtelnet.c audio.c ../common.c ../pollfd.c ../netsvc.c
+ 	cc -g -O3 -o $@ $^ $(INC) $(LIBS)
+ 
+-pdp1: main.c panel1.c pdp1.c dbg.c typtelnet.c audio.c ../common.c ../pollfd.c ../netsvc.c
++pdp1: main.c panel1.c pdp1.c pdp1_backplane.c dbg.c typtelnet.c audio.c ../common.c ../pollfd.c ../netsvc.c
+ 	cc -g -O3 -o $@ $^ $(INC) $(LIBS)
+diff --git a/pdp1/main.c b/pdp1/main.c
+index f26a3aa..931789e 100644
+--- a/pdp1/main.c
++++ b/pdp1/main.c
+@@ -3,6 +3,7 @@
+ #include "pdp1.h"
+ #include "dbg.h"
+ #include "args.h"
++#include "pdp1_backplane.h"
+ 
+ #include <time.h>
+ #include <fcntl.h>
+@@ -91,6 +92,8 @@ emu(PDP1 *pdp, Panel *panel)
+ 			}
+ 			throttle(pdp);
+ 			handleio(pdp);
++			// ESP32 backplane: async messages (program flags etc.)
++			pdp1_esp32_check_async(pdp);
+ 			pdp->simtime += 5000;
+ 		} else {
+ 			stopaudio();
+@@ -103,6 +106,7 @@ emu(PDP1 *pdp, Panel *panel)
+ 				exit(100);
+ 			}
+ 			lightsoff(panel);
++			pdp1_esp32_cleanup(pdp);
+ 
+ 			pdp->simtime = gettime();
+ 		}
+@@ -157,12 +161,21 @@ adoptptp(NetSvc *svc, int fd)
+ 	thepdp->p_fd = fd;
+ }
+ 
++/* the ESP32 IoT backplane takes the raw fd, see pdp1_backplane.c */
++static void
++adoptbackplane(NetSvc *svc, int fd)
++{
++	pdp1_esp32_init(thepdp, fd);
++}
++
+ static NetSvc ptrsvc = { .port = 1042, .maxconn = 1, .mode = SVC_RAW, .adopt = adoptptr };
+ static NetSvc ptpsvc = { .port = 1043, .maxconn = 1, .mode = SVC_RAW, .adopt = adoptptp };
+ static NetSvc dpysvc0 = { .port = 3400, .maxconn = 4, .mode = SVC_RAW,
+ 	.accepted = dpyaccepted, .data = dpydata };
+ static NetSvc dpysvc1 = { .port = 3401, .maxconn = 4, .mode = SVC_RAW,
+ 	.accepted = dpyaccepted, .data = dpydata };
++static NetSvc backplanesvc = { .port = 7200, .maxconn = 1, .mode = SVC_RAW,
++	.adopt = adoptbackplane };
+ 
+ void
+ startnet(PDP1 *pdp)
+@@ -177,6 +190,8 @@ startnet(PDP1 *pdp)
+ 	netsvc_add(&dpysvc1);
+ 	pdp->dpy[0].svc = &dpysvc0;
+ 	pdp->dpy[1].svc = &dpysvc1;
++	// ESP32 IoT backplane
++	netsvc_add(&backplanesvc);
+ 	netsvc_start();
+ }
+ 
+@@ -312,6 +327,7 @@ main(int argc, char *argv[])
+ 	signal(SIGTERM, sighandler);
+ 
+ 	memset(pdp, 0, sizeof(*pdp));
++	pdp->esp32_fd = -1;	// ESP32 backplane not connected yet
+ 	if(!testmode)
+ 		readmem("coremem", memp, memsz);
+ 
+diff --git a/pdp1/pdp1.c b/pdp1/pdp1.c
+index e32ed76..ebd25f3 100644
+--- a/pdp1/pdp1.c
++++ b/pdp1/pdp1.c
+@@ -1,6 +1,7 @@
+ #include "common.h"
+ #include "pdp1.h"
+ #include "dbg.h"
++#include "pdp1_backplane.h"
+ #include <unistd.h>
+ #include <fcntl.h>
+ 
+@@ -41,6 +42,9 @@
+ static void iot_pulse(PDP1 *pdp, int pulse, int dev, int nac);
+ static void iot(PDP1 *pdp, int pulse);
+ 
++// ESP32 IoT backplane: ACK flag for the backplane (see pdp1_backplane.c)
++int esp32_ack = 0;
++
+ // TP length	ns
+ //	0 	200	200
+ //	1 	300	500
+@@ -1537,6 +1541,8 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
+ 				pdp->tb |= IO & 077;
+ 				pdp->typ_time = pdp->simtime + TYODLY;
+ 			}
++			// ESP32 backplane: mirror tyo to backplane device 003
++			pdp1_esp32_output(pdp, dev);
+ 		}
+ 		break;
+ 
+@@ -1663,6 +1669,18 @@ iot_pulse(PDP1 *pdp, int pulse, int dev, int nac)
+ 		}
+ 		break;
+ 
++	case 012:	// ESP32 backplane: output test device
++		if(pulse)
++			pdp1_esp32_output(pdp, dev);	// dev-id + IO + AC -> backplane
++		break;
++
++	case 013:	// ESP32 backplane: input test device
++		if(pulse) {
++			pdp1_esp32_input(pdp, dev);	// 18 bit backplane data -> IO
++			pdp1_esp32_send_ack(pdp);	// ack for backplane
++		}
++		break;
++
+ 	case 030:	// rrb
+ 		if(pulse) {
+ 			IO |= pdp->rb;
+diff --git a/pdp1/pdp1.h b/pdp1/pdp1.h
+index 0e8c162..9eda08a 100644
+--- a/pdp1/pdp1.h
++++ b/pdp1/pdp1.h
+@@ -175,6 +175,9 @@ struct PDP1
+ 	int spcwar1;
+ 	int spcwar2;
+ 
++	// ESP32 IoT backplane (pdp1_backplane.c), -1 = not connected
++	int esp32_fd;
++
+ 	// Debug state, and it lives at the END of this struct on purpose:
+ 	// the out-of-tree shm patch memcpy's PDP1 into /dev/shm/pidp1 and
+ 	// the Python tools read it by hardcoded byte offset (core[] at 40,

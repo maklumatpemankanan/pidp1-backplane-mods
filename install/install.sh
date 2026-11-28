@@ -26,6 +26,11 @@ recompile_binaries() {
 
     make -C /opt/pidp1/src/blincolnlights/pinctrl || rc=1  # pinctrl functions
     make -C /opt/pidp1/src/blincolnlights/panel_pidp1 || rc=1  # panel driver
+    # ESP32 IoT backplane: copy backplane sources + patch into the simulator
+    if ! /opt/pidp1/backplane/apply_backplane.sh; then
+        echo "WARNING: backplane mod NOT applied - simulator is built without it" >&2
+        rc=1
+    fi
     make -C /opt/pidp1/src/blincolnlights/pdp1 || rc=1  # simulator
     make -C /opt/pidp1/src/p7sim || rc=1  # returns sense switches
     make -C /opt/pidp1/src/scanpf || rc=1  # returns sense switches
@@ -117,6 +122,9 @@ while true; do
     read -p "Update git submodules (required for first install)? " yn
     case $yn in
         [Yy]* )
+		# remove the backplane patch first, so a newer submodule
+		# commit can be checked out cleanly (re-applied before compiling)
+		test -f src/blincolnlights/pdp1/pdp1.c && backplane/apply_backplane.sh --revert
 		git submodule init
 		git submodule update --init --recursive
 		#git submodule update --remote --force
