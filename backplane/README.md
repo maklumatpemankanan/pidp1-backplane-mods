@@ -99,7 +99,7 @@ type    = input
 feed    = tyi          ; key codes go into the typewriter input
 format  = fiodec       ; fiodec: the card sends FIO-DEC codes (also 072/074 shifts)
                        ; ascii:  the card sends ASCII, converted like telnet input
-attn    = mcp 2 1 low  ; "key pressed" - required
+attn    = mcp 2 1 low  ; "key pressed" - required; or pf1..pf6, see below
 ack     = yes          ; ACK pulse after the code was read
 ```
 
@@ -121,6 +121,11 @@ ack     = yes          ; ACK pulse after the code was read
   echoed to every telnet client, the program sees it with `tyi` and program
   flag 1 / the typewriter break as usual. The keyboard has to hold the code
   until it is read; `ack = yes` tells it when.
+- `attn = pf1` (... `pf6`): the keyboard signals a key on a program flag
+  line of the backplane, as the real typewriter did with flag 1. That flag is
+  then not passed to the PDP-1 directly - it only starts the read. The PDP-1
+  sees flag 1 when the simulator has put the key into the typewriter, so
+  `tyi` never reads an old character. The other flags pass as before.
 - The telnet typewriter, mirrors and feeds all work at the same time. Several
   mirrors (e.g. printer and a display) are fine.
 - `mirror_tyo = yes` in `[backplane]` additionally sends raw IO/AC to device 03,

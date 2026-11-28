@@ -70,6 +70,8 @@ static struct {
 static void config_send(PDP1 *pdp);
 static void config_check(PDP1 *pdp);
 static int feed_frame(PDP1 *pdp, int dev, int st, Word value, int seq);
+static Word pf_attn(Word pf);
+static Word pf_attn_mask(void);
 static void feed_service(PDP1 *pdp);
 
 static u64
@@ -129,8 +131,12 @@ esp32_frame(PDP1 *pdp, uint8_t *p)
 	if(dev == ESP32_PF_DEVICE) {
 		// async program flags from the backplane
 		Word pf = p[1] & 0x3F;
-		pdp->pf = pf;
-		bp.pf = pf;
+		// flags used as an ATTN line (attn = pfN) only start the read of
+		// their device; the PDP-1 sees such a flag when the simulator sets
+		// it, i.e. when the key really is there (like the typewriter)
+		Word mask = pf_attn(pf);
+		pdp->pf = (pdp->pf & mask) | (pf & ~mask);
+		bp.pf = pf & ~mask;
 		bp.have_pf = 1;
 		if(pf != bp.last_pf) {
 			bp.last_pf = pf;
@@ -410,7 +416,7 @@ pdp1_esp32_poweroff(PDP1 *pdp)
 	config_check(pdp);
 	bp.wait_active = 0;
 	if(pdp->esp32_fd >= 0 && bp.have_pf)
-		pdp->pf = bp.pf;
+		pdp->pf = (pdp->pf & pf_attn_mask()) | bp.pf;
 }
 
 int
@@ -479,7 +485,7 @@ default_dir(void)
 }
 
 enum { DEV_OUTPUT = 1, DEV_INPUT };
-enum { PIN_NONE = 0, PIN_MCP, PIN_GPIO };
+enum { PIN_NONE = 0, PIN_MCP, PIN_GPIO, PIN_PF };	// PIN_PF: program flag line
 
 typedef struct {
 	int src, chip, pin, high;
@@ -583,6 +589,17 @@ parsepin(char *v, PinCfg *pc)
 	memset(pc, 0, sizeof(*pc));
 	if(!strcasecmp(v, "none") || !*v)
 		return 1;
+	// "pf1" or "pf 1": a program flag line of the backplane (attn only)
+	if(!strncasecmp(v, "pf", 2)) {
+		char *e;
+		a = strtol(trim(v+2), &e, 10);
+		if(*e || a < 1 || a > 6)
+			return 0;
+		pc->src = PIN_PF;
+		pc->pin = a;
+		pc->high = 1;
+		return 1;
+	}
 	n = sscanf(v, "%7s", kind);
 	if(!strcasecmp(kind, "gpio"))
 		n = sscanf(v, "%7s %d %7s", kind, &a, lvl);	// gpio <n> [level]
@@ -762,6 +779,15 @@ loadfile(const char *path)
 			memset(d, 0, sizeof(*d));
 			continue;
 		}
+		if(d->ready.src == PIN_PF) {
+			fprintf(stderr, "%s: device %02o: ready can't be a program flag\n", path, dev);
+			d->ready.src = PIN_NONE;
+		}
+		if(d->attn.src == PIN_PF && !d->feed) {
+			fprintf(stderr, "%s: device %02o: attn = pf%d only works with feed, "
+			        "a program can read the flag itself\n", path, dev, d->attn.pin);
+			d->attn.src = PIN_NONE;
+		}
 		if(d->feed && !d->attn.src)
 			fprintf(stderr, "%s: device %02o: feed needs an attn line, "
 			        "else it can't say a key was pressed\n", path, dev);
@@ -825,7 +851,8 @@ config_print(void)
 		        d->format == FMT_ASCII ? (d->reversed ? " ascii reversed" : " ascii")
 		                               : (d->reversed ? " reversed" : ""),
 		        d->ready.src == PIN_MCP ? "mcp" : d->ready.src == PIN_GPIO ? "gpio" : "none",
-		        d->attn.src == PIN_MCP ? "mcp" : d->attn.src == PIN_GPIO ? "gpio" : "none",
+		        d->attn.src == PIN_MCP ? "mcp" : d->attn.src == PIN_GPIO ? "gpio" :
+		        d->attn.src == PIN_PF ? "pf" : "none",
 		        d->timeout_ms, d->sbs, d->name);
 	}
 }
@@ -890,7 +917,7 @@ config_send(PDP1 *pdp)
 		if(d->handshake && d->ready.src)
 			cfgpacket(pdp, i, ESP32_CFG_READY, d->ready.src, d->ready.chip,
 			          d->ready.pin, d->ready.high);
-		if(d->attn.src)
+		if(d->attn.src == PIN_MCP || d->attn.src == PIN_GPIO)	// pfN: simulator only
 			cfgpacket(pdp, i, ESP32_CFG_ATTN, d->attn.src, d->attn.chip,
 			          d->attn.pin, d->attn.high);
 		cfgpacket(pdp, i, ESP32_CFG_PARAM, d->timeout_ms & 0xFF, d->timeout_ms >> 8,
@@ -1038,6 +1065,45 @@ pdp1_backplane_punch(PDP1 *pdp, int line)
 	for(i = 0; i < 64; i++)
 		if(devcfg[i].used && devcfg[i].mirror == MIRROR_PUNCH)
 			send_value(pdp, i, line & 0377);
+}
+
+/* program flag N as an octal mask, as the PDP-1 numbers them */
+static Word
+pfbit(int n)
+{
+	return 040 >> (n - 1);
+}
+
+/* the flags used as ATTN lines */
+static Word
+pf_attn_mask(void)
+{
+	Word m = 0;
+	int i;
+	for(i = 0; i < 64; i++)
+		if(devcfg[i].used && devcfg[i].feed && devcfg[i].attn.src == PIN_PF)
+			m |= pfbit(devcfg[i].attn.pin);
+	return m;
+}
+
+/* new flags from the backplane: an ATTN flag that became active starts the
+ * read of its device; returns the mask of ATTN flags */
+static Word
+pf_attn(Word pf)
+{
+	static Word last;
+	Word mask = pf_attn_mask(), rising = pf & ~last & mask;
+	int i;
+
+	last = pf;
+	if(rising)
+		for(i = 0; i < 64; i++) {
+			DevCfg *d = &devcfg[i];
+			if(d->used && d->feed && d->attn.src == PIN_PF &&
+			   (rising & pfbit(d->attn.pin)))
+				d->feed_ask = 1;
+		}
+	return mask;
 }
 
 /* called for every packet from a device; 1 = it was for a feed */
