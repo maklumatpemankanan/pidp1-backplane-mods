@@ -1,0 +1,28 @@
+TWRD
+
+/ test word switch monitor - send to iot 12 on change
+400/
+main,	cla			/ clear accumulator
+	dac tw			/ initialize tw to 0
+
+loop,	lat			/ load accumulator from test word switches
+	dac temp		/ save current switch value
+	sad tw			/ skip if different from stored value
+	jmp loop		/ same -> back to start
+	
+	/ switches changed - send to iot 12
+	lio temp		/ load new value to IO register
+	cla			/ clear accumulator
+	iot 12			/ send to IOT device 12
+	
+	/ update stored value
+	lac temp		/ load new value
+	dac tw			/ save as new tw
+	
+	jmp loop		/ back to start
+
+/ data storage
+tw,	0			/ stored test word value
+temp,	0			/ temporary storage
+
+start main

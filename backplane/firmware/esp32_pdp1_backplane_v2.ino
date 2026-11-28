@@ -278,7 +278,9 @@ void table_print(const char* from) {
 void pin_init(const PinRef& p) {
   if(p.src == PIN_MCP) {
     MCP23S17* m = mcp_chip(p.chip);
-    if(m) m->pinMode(p.pin, MCP23S17_INPUT);
+    // active low: internal pull-up, so an empty slot reads inactive;
+    // active high lines need a pull-down resistor on the board
+    if(m) m->pinMode(p.pin, p.active_high ? MCP23S17_INPUT : MCP23S17_INPUT_PULLUP);
     else Serial.printf("config error: MCP %d not available\n", p.chip);
   } else if(p.src == PIN_GPIO) {
     // GPIO 34-39 have no internal pull-ups: use external resistors there

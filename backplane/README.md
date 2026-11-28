@@ -1,8 +1,9 @@
 # ESP32 IoT backplane mod
 
 This fork of [obsolescence/pidp1](https://github.com/obsolescence/pidp1) adds the
-ESP32 IoT backplane to the PDP-1 simulator. Hardware, firmware history and KiCad
-files: [maklumatpemankanan/pidp1-backplane-mods](https://github.com/maklumatpemankanan/pidp1-backplane-mods).
+ESP32 IoT backplane to the PDP-1 simulator. Hardware (Gerber and KiCad files,
+part list, build instructions, device cards) and firmware v1d:
+[../hardware/](../hardware/README.md).
 
 ## Install
 
@@ -12,7 +13,7 @@ own installation):
 
 ```
 cd /opt
-sudo git clone https://github.com/maklumatpemankanan/pidp1.git pidp1-backplane-mods
+sudo git clone https://github.com/maklumatpemankanan/pidp1-backplane-mods.git
 /opt/pidp1-backplane-mods/install/install.sh
 ```
 

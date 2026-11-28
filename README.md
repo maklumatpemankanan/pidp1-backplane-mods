@@ -1,8 +1,9 @@
 > **Fork with the ESP32 IoT backplane mod.** It installs into
 > `/opt/pidp1-backplane-mods`, next to an original `/opt/pidp1`:
-> `sudo git clone <this repo> /opt/pidp1-backplane-mods`, then
-> `/opt/pidp1-backplane-mods/install/install.sh`. Switch between the two
-> with `pidp1-select`. Details: [backplane/README.md](backplane/README.md).
+> `cd /opt && sudo git clone https://github.com/maklumatpemankanan/pidp1-backplane-mods.git`,
+> then `/opt/pidp1-backplane-mods/install/install.sh`. Switch between the two
+> with `pidp1-select`. Software: [backplane/README.md](backplane/README.md),
+> hardware: [hardware/README.md](hardware/README.md).
 > The rest of this README is the original one; read `/opt/pidp1-backplane-mods`
 > wherever it says `/opt/pidp1`.
 
