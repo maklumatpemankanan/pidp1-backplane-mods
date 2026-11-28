@@ -57,6 +57,7 @@ attn      = none          ; ATTN line, same format
 timeout   = 200           ; READY timeout, ms
 setup     = 0             ; us the data is on the bus before CS (or e.g. 2ms)
 strobe    = 0             ; minimum CS time in us (or e.g. 5ms) - for slow devices
+acktime   = 0             ; ACK pulse length in us (or e.g. 5ms), 0 = 20 us
 sbs       = none          ; sequence break channel 0-15
 ack       = no            ; input only: ACK pulse after reading (yes = bus ACK
                           ;   line, or an own line: mcp 2 4 high / gpio 4 high)

@@ -502,6 +502,7 @@ typedef struct {
 	PinCfg ackpin;		// own ACK line, PIN_NONE = the bus ACK line
 	int setup_us;		// data on the bus this long before CS
 	int strobe_us;		// CS at least this long
+	int ack_us;		// length of the ACK pulse, 0 = 20 us
 	int timeout_ms;
 	int sbs;		// -1 = none
 	int mirror;		// MIRROR_*: also gets the output of a built-in device
@@ -735,7 +736,8 @@ loadfile(const char *path)
 			if(!parsepin(v, &d->attn))
 				fprintf(stderr, "%s:%d: bad pin '%s', e.g. mcp 2 1 low, gpio 4 high, none\n",
 				        path, lineno, v);
-		} else if(!strcasecmp(k, "setup") || !strcasecmp(k, "strobe")) {
+		} else if(!strcasecmp(k, "setup") || !strcasecmp(k, "strobe") ||
+		          !strcasecmp(k, "acktime")) {
 			// microseconds; "2ms" is fine too
 			char *e;
 			long t = strtol(v, &e, 10);
@@ -747,8 +749,10 @@ loadfile(const char *path)
 				        path, lineno, k);
 			else if(!strcasecmp(k, "setup"))
 				d->setup_us = t;
-			else
+			else if(!strcasecmp(k, "strobe"))
 				d->strobe_us = t;
+			else
+				d->ack_us = t;
 		} else if(!strcasecmp(k, "timeout")) {
 			int t = atoi(v);
 			if(t < 1 || t > 2000)
@@ -871,7 +875,7 @@ config_print(void)
 	for(i = 0; i < 64; i++) {
 		DevCfg *d = &devcfg[i];
 		if(!d->used) continue;
-		fprintf(stderr, "  %02o %-6s handshake=%s%s%s%s%s ready=%s attn=%s timeout=%d sbs=%d setup=%d strobe=%d  %s\n",
+		fprintf(stderr, "  %02o %-6s handshake=%s%s%s%s%s ready=%s attn=%s timeout=%d sbs=%d setup=%d strobe=%d acktime=%d  %s\n",
 		        i, d->type == DEV_INPUT ? "input" : "output",
 		        d->handshake ? "yes" : "no",
 		        !d->ack ? "" : d->ackpin.src == PIN_MCP ? " ack=mcp" :
@@ -883,7 +887,7 @@ config_print(void)
 		        d->ready.src == PIN_MCP ? "mcp" : d->ready.src == PIN_GPIO ? "gpio" : "none",
 		        d->attn.src == PIN_MCP ? "mcp" : d->attn.src == PIN_GPIO ? "gpio" :
 		        d->attn.src == PIN_PF ? "pf" : "none",
-		        d->timeout_ms, d->sbs, d->setup_us, d->strobe_us, d->name);
+		        d->timeout_ms, d->sbs, d->setup_us, d->strobe_us, d->ack_us, d->name);
 	}
 }
 
@@ -922,14 +926,20 @@ pdp1_backplane_load(void)
 /* config packet: byte 0 = 0xC0 | device, byte 1 = command (bit 0 always 0,
  * so firmware v1d sees a control packet without ACK and ignores it) */
 static void
-cfgpacket(PDP1 *pdp, int dev, int cmd, int b2, int b3, int b4, int b5)
+cfgpacket8(PDP1 *pdp, int dev, int cmd, int b2, int b3, int b4, int b5, int b6, int b7)
 {
 	uint8_t p[ESP32_PACKET_SIZE];
 	memset(p, 0, sizeof(p));
 	p[0] = 0xC0 | (dev & 0x3F);
 	p[1] = cmd;
-	p[2] = b2; p[3] = b3; p[4] = b4; p[5] = b5;
+	p[2] = b2; p[3] = b3; p[4] = b4; p[5] = b5; p[6] = b6; p[7] = b7;
 	esp32_send(pdp, p);
+}
+
+static void
+cfgpacket(PDP1 *pdp, int dev, int cmd, int b2, int b3, int b4, int b5)
+{
+	cfgpacket8(pdp, dev, cmd, b2, b3, b4, b5, 0, 0);
 }
 
 static void
@@ -950,9 +960,10 @@ config_send(PDP1 *pdp)
 		if(d->attn.src == PIN_MCP || d->attn.src == PIN_GPIO)	// pfN: simulator only
 			cfgpacket(pdp, i, ESP32_CFG_ATTN, d->attn.src, d->attn.chip,
 			          d->attn.pin, d->attn.high);
-		if(d->setup_us || d->strobe_us)
-			cfgpacket(pdp, i, ESP32_CFG_TIMING, d->setup_us & 0xFF, d->setup_us >> 8,
-			          d->strobe_us & 0xFF, d->strobe_us >> 8);
+		if(d->setup_us || d->strobe_us || d->ack_us)
+			cfgpacket8(pdp, i, ESP32_CFG_TIMING, d->setup_us & 0xFF, d->setup_us >> 8,
+			          d->strobe_us & 0xFF, d->strobe_us >> 8,
+			          d->ack_us & 0xFF, d->ack_us >> 8);
 		if(d->ack && d->ackpin.src)
 			cfgpacket(pdp, i, ESP32_CFG_ACK, d->ackpin.src, d->ackpin.chip,
 			          d->ackpin.pin, d->ackpin.high);
@@ -1109,10 +1120,11 @@ device_ack(PDP1 *pdp, int dev)
 {
 	uint8_t packet[ESP32_PACKET_SIZE];
 
-	if(!devcfg[dev].ackpin.src) {
+	if(!devcfg[dev].ackpin.src && !devcfg[dev].ack_us) {
 		pdp1_esp32_send_ack(pdp);	// bus ACK line, works with v1d too
 		return;
 	}
+	// own line or own pulse length: the firmware looks up the device
 	memset(packet, 0, sizeof(packet));
 	packet[0] = ESP32_CTRL;
 	packet[1] = ESP32_CTRL_DEVACK;

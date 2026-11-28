@@ -29,6 +29,7 @@ struct DeviceConfig {
   PinRef   ack;          // own ACK line (output), NO_PIN = the bus ACK line
   uint16_t setup_us;     // data on the bus this long before CS (0 = at once)
   uint16_t strobe_us;    // CS stays on at least this long (0 = default)
+  uint16_t ack_us;       // ACK pulse length (0 = 20 us)
 };
 
 
@@ -254,6 +255,7 @@ void table_clear() {
     dev_table[i].ack = NO_PIN;
     dev_table[i].setup_us = 0;
     dev_table[i].strobe_us = 0;
+    dev_table[i].ack_us = 0;
   }
 }
 
@@ -268,6 +270,7 @@ DeviceConfig* table_entry(uint8_t dev) {
     c->ack = NO_PIN;
     c->setup_us = 0;
     c->strobe_us = 0;
+    c->ack_us = 0;
   }
   return c;
 }
@@ -277,11 +280,11 @@ void table_print(const char* from) {
   for(int i = 0; i < 64; i++) {
     const DeviceConfig* c = &dev_table[i];
     if(c->dev == 0xFF) continue;
-    Serial.printf("  device %02o ready=%s attn=%s ack=%s timeout=%dms sbs=%d setup=%dus strobe=%dus\n", c->dev,
+    Serial.printf("  device %02o ready=%s attn=%s ack=%s timeout=%dms sbs=%d setup=%dus strobe=%dus ack=%dus\n", c->dev,
                   c->ready.src == PIN_MCP ? "mcp" : c->ready.src == PIN_GPIO ? "gpio" : "none",
                   c->attn.src == PIN_MCP ? "mcp" : c->attn.src == PIN_GPIO ? "gpio" : "none",
                   c->ack.src == PIN_MCP ? "mcp" : c->ack.src == PIN_GPIO ? "gpio" : "bus",
-                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs, c->setup_us, c->strobe_us);
+                  c->timeout_ms, c->sbs == NO_SBS ? -1 : c->sbs, c->setup_us, c->strobe_us, c->ack_us ? c->ack_us : 20);
   }
 }
 
@@ -335,10 +338,19 @@ void pin_init_output(const PinRef& p) {
   pin_set(p, false);
 }
 
-// ACK pulse, 20us like the bus ACK line
-void ack_pulse(const PinRef& p) {
+// wait us microseconds; long waits let the other tasks run
+void wait_us(uint32_t us) {
+  if(us >= 2000) {
+    vTaskDelay((us / 1000) / portTICK_PERIOD_MS);
+    us %= 1000;
+  }
+  if(us) delayMicroseconds(us);
+}
+
+// ACK pulse on an own line, us long (0 = 20 us like the bus ACK line)
+void ack_pulse(const PinRef& p, uint16_t us) {
   pin_set(p, true);
-  delayMicroseconds(20);
+  wait_us(us ? us : 20);
   pin_set(p, false);
 }
 
@@ -421,6 +433,7 @@ void config_packet(uint8_t* p) {
       c = table_entry(dev);
       c->setup_us = p[2] | (p[3] << 8);
       c->strobe_us = p[4] | (p[5] << 8);
+      c->ack_us = p[6] | (p[7] << 8);
       break;
     case CFG_PARAM:
       c = table_entry(dev);
@@ -448,15 +461,6 @@ void send_device_status(uint8_t dev, uint32_t value, uint8_t status,
   response.data[7] = seq & 0x3F;
   response.needsResponse = true;
   xQueueSend(responseQueue, &response, portMAX_DELAY);
-}
-
-// wait us microseconds; long waits let the other tasks run
-void wait_us(uint32_t us) {
-  if(us >= 2000) {
-    vTaskDelay((us / 1000) / portTICK_PERIOD_MS);
-    us %= 1000;
-  }
-  if(us) delayMicroseconds(us);
 }
 
 // CS has been on since t0: keep it on until the strobe time is reached
@@ -513,10 +517,10 @@ void device_input(uint8_t dev, uint8_t* pkt) {
                      (c && !(pkt[6] & REQ_DONE)) ? c->sbs : NO_SBS, pkt[7]);
 }
 
-// bus ACK line: MCP 2 pin 8 (GPB0)
-void bus_ack_pulse() {
+// bus ACK line: MCP 2 pin 8 (GPB0), us long (0 = 20 us)
+void bus_ack_pulse(uint16_t us) {
   mcp2.digitalWrite(8, HIGH);
-  delayMicroseconds(20);
+  wait_us(us ? us : 20);
   mcp2.digitalWrite(8, LOW);
 }
 
@@ -524,11 +528,11 @@ void bus_ack_pulse() {
 void control_packet(uint8_t* p) {
   uint8_t control_bits = p[1];
   if(control_bits & 0x01)        // ACK pulse on the bus ACK line
-    bus_ack_pulse();
+    bus_ack_pulse(0);
   if(control_bits & 0x02) {      // v2: ACK for one device (byte 2): its own
     const DeviceConfig* c = device_cfg(p[2] & 0x3F);   // ACK line, else the bus
-    if(c && c->ack.src) ack_pulse(c->ack);
-    else bus_ack_pulse();
+    if(c && c->ack.src) ack_pulse(c->ack, c->ack_us);
+    else bus_ack_pulse(c ? c->ack_us : 0);
   }
 }
 
