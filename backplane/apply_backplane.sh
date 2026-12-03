@@ -59,9 +59,24 @@ if is_applied; then
 	exit 0
 fi
 
-if git -C "$sub" apply "$patch"; then
+if git -C "$sub" apply --check "$patch" 2>/dev/null; then
+	git -C "$sub" apply "$patch" || exit 1
 	echo "backplane: patch applied"
 	exit 0
+fi
+
+# An older version of the patch is still in the submodule (after a
+# 'git pull' / 'git am' that changed the patch): put the patched files
+# back to upstream, then apply the new version. The submodule holds
+# nothing but upstream plus this mod, so nothing else is lost.
+files=$(sed -n 's|^diff --git a/\([^ ]*\) .*|\1|p' "$patch")
+if [ -n "$(git -C "$sub" status --porcelain -- $files)" ]; then
+	echo "backplane: older version of the patch found, replacing it"
+	git -C "$sub" checkout -- $files || exit 1
+	if git -C "$sub" apply "$patch"; then
+		echo "backplane: patch applied"
+		exit 0
+	fi
 fi
 
 echo >&2
