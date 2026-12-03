@@ -14,7 +14,7 @@ index 526420a..966a9db 100644
 +pdp1: main.c panel1.c pdp1.c pdp1_backplane.c dbg.c typtelnet.c audio.c ../common.c ../pollfd.c ../netsvc.c
  	cc -g -O3 -o $@ $^ $(INC) $(LIBS)
 diff --git a/pdp1/main.c b/pdp1/main.c
-index f26a3aa..c62e245 100644
+index f26a3aa..aa78fbb 100644
 --- a/pdp1/main.c
 +++ b/pdp1/main.c
 @@ -3,6 +3,7 @@
@@ -43,7 +43,7 @@ index f26a3aa..c62e245 100644
  
  			pdp->simtime = gettime();
  		}
-@@ -157,12 +162,21 @@ adoptptp(NetSvc *svc, int fd)
+@@ -157,12 +162,30 @@ adoptptp(NetSvc *svc, int fd)
  	thepdp->p_fd = fd;
  }
  
@@ -54,6 +54,13 @@ index f26a3aa..c62e245 100644
 +	pdp1_esp32_init(thepdp, fd);
 +}
 +
++/* the ESP32 SBS16 interface, see pdp1_backplane.c */
++static void
++adoptsbs16(NetSvc *svc, int fd)
++{
++	pdp1_sbs16_init(thepdp, fd);
++}
++
  static NetSvc ptrsvc = { .port = 1042, .maxconn = 1, .mode = SVC_RAW, .adopt = adoptptr };
  static NetSvc ptpsvc = { .port = 1043, .maxconn = 1, .mode = SVC_RAW, .adopt = adoptptp };
  static NetSvc dpysvc0 = { .port = 3400, .maxconn = 4, .mode = SVC_RAW,
@@ -62,19 +69,23 @@ index f26a3aa..c62e245 100644
  	.accepted = dpyaccepted, .data = dpydata };
 +static NetSvc backplanesvc = { .port = 7200, .maxconn = 1, .mode = SVC_RAW,
 +	.adopt = adoptbackplane };
++static NetSvc sbs16svc = { .port = 7201, .maxconn = 1, .mode = SVC_RAW,
++	.adopt = adoptsbs16 };
  
  void
  startnet(PDP1 *pdp)
-@@ -177,6 +191,8 @@ startnet(PDP1 *pdp)
+@@ -177,6 +200,10 @@ startnet(PDP1 *pdp)
  	netsvc_add(&dpysvc1);
  	pdp->dpy[0].svc = &dpysvc0;
  	pdp->dpy[1].svc = &dpysvc1;
 +	// ESP32 IoT backplane
 +	netsvc_add(&backplanesvc);
++	// ESP32 SBS16 interface
++	netsvc_add(&sbs16svc);
  	netsvc_start();
  }
  
-@@ -312,6 +328,8 @@ main(int argc, char *argv[])
+@@ -312,6 +339,8 @@ main(int argc, char *argv[])
  	signal(SIGTERM, sighandler);
  
  	memset(pdp, 0, sizeof(*pdp));
@@ -84,7 +95,7 @@ index f26a3aa..c62e245 100644
  		readmem("coremem", memp, memsz);
  
 diff --git a/pdp1/pdp1.c b/pdp1/pdp1.c
-index e32ed76..1e5d735 100644
+index e32ed76..efa0d39 100644
 --- a/pdp1/pdp1.c
 +++ b/pdp1/pdp1.c
 @@ -1,6 +1,7 @@
@@ -123,7 +134,7 @@ index e32ed76..1e5d735 100644
  		printf("unknown IOT %06o\n", MB);
  		break;
  	}
-@@ -1758,6 +1766,14 @@ req(PDP1 *pdp, int chan)
+@@ -1758,6 +1766,29 @@ req(PDP1 *pdp, int chan)
  		pdp->b2 = 1;
  }
  
@@ -133,6 +144,21 @@ index e32ed76..1e5d735 100644
 +{
 +	if(chan >= 0 && chan < 16)
 +		req(pdp, chan);
++}
++
++// ESP32 SBS16 interface: switch to 16 channels, like "sbs 16"
++int
++pdp1_backplane_sbs16(PDP1 *pdp)
++{
++	if(pdp->sbs16)
++		return 0;
++	pdp->sbs16 = 1;
++	pdp->b4 = 0;
++	pdp->b3 = 0;
++	pdp->b2 = 0;
++	pdp->b1 = 0;
++	sbs_calc_req(pdp);
++	return 1;
 +}
 +
  int

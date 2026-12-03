@@ -74,6 +74,7 @@ static Word pf_attn(Word pf);
 static Word pf_attn_mask(void);
 static void device_ack(PDP1 *pdp, int dev);
 static void feed_service(PDP1 *pdp);
+static void sbs16_pump(PDP1 *pdp, int on);
 
 static u64
 now_us(void)
@@ -399,6 +400,7 @@ pdp1_esp32_check_async(PDP1 *pdp)
 {
 	int r = esp32_pump(pdp, 0) > 0;
 
+	sbs16_pump(pdp, 1);	// SBS16 interface, port 7201
 	config_check(pdp);
 	feed_service(pdp);
 
@@ -414,6 +416,7 @@ pdp1_esp32_poweroff(PDP1 *pdp)
 	// the program flags at the backplane's state instead of the random
 	// power-clear value, so they are right when power comes back
 	esp32_pump(pdp, 0);
+	sbs16_pump(pdp, 0);	// stay connected, requests are dropped
 	config_check(pdp);
 	bp.wait_active = 0;
 	if(pdp->esp32_fd >= 0 && bp.have_pf)
@@ -1295,5 +1298,121 @@ feed_service(PDP1 *pdp)
 		request[0] = (i & 0x3F) | ESP32_DIR_INPUT;
 		request[7] = d->feed_seq = nextseq();
 		esp32_send(pdp, request);
+	}
+}
+
+/*
+ * SBS16 interface, TCP port 7201 (ESP32 is the client), firmware
+ * esp32_pdp1_sbs16_v1.  It brings the 16 channels of the sequence break
+ * system out to 16 inputs: every REQ packet requests a break on its
+ * channel, exactly like isb.  The program decides as on the real
+ * machine: the break comes only with esm and the channel on (asc).
+ *
+ * ESP32 -> PDP-1, 8 byte packets, every byte <= 0x3F:
+ *   HELLO  byte 0 = 0x01, byte 1 = firmware version
+ *   REQ    byte 0 = 0x02, byte 1 = channel 0-15, byte 2 = counter 0-63
+ *   STATE  byte 0 = 0x03, byte 1-3 = active inputs (6, 6, 4 bits)
+ * PDP-1 -> ESP32: nothing (reserved).
+ */
+static struct {
+	int fd;			// -1 = not connected
+	uint8_t pkt[ESP32_PACKET_SIZE];
+	int n;			// bytes in pkt
+	uint16_t state;		// active inputs from the last STATE
+	uint16_t warned;	// channels told "ignored" once
+	unsigned long reqs;	// requests taken since connect
+} sbs = { .fd = -1 };
+
+static void
+sbs16_drop(const char *why)
+{
+	if(sbs.fd < 0)
+		return;
+	close(sbs.fd);
+	sbs.fd = -1;
+	printf("sbs16: interface disconnected (%s), %lu requests\n", why, sbs.reqs);
+}
+
+void
+pdp1_sbs16_init(PDP1 *pdp, int fd)
+{
+	if(sbs.fd >= 0)
+		sbs16_drop("new connection");
+	sbs.fd = fd;
+	sbs.n = 0;
+	sbs.state = 0;
+	sbs.warned = 0;
+	sbs.reqs = 0;
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+	printf("sbs16: interface connected (port 7201)\n");
+	// the interface is a Type 120 with 16 channels: switch the machine
+	// over, as "sbs 16" on port 1040 does
+	if(pdp1_backplane_sbs16(pdp))
+		printf("sbs16: sequence break system switched to 16 channels\n");
+}
+
+static void
+sbs16_packet(PDP1 *pdp, uint8_t *p, int on)
+{
+	const char *why;
+	int ch;
+
+	switch(p[0]) {
+	case 0x01:
+		printf("sbs16: firmware v%d\n", p[1]);
+		break;
+	case 0x03:
+		sbs.state = (p[1] & 077) | (p[2] & 077) << 6 | (p[3] & 017) << 12;
+		break;
+	case 0x02:
+		ch = p[1] & 017;
+		if(!on)
+			break;		// POWER off: nothing to break into
+		sbs.reqs++;
+		// a channel that is off drops the request (as on the Type 120):
+		// say so once per channel. With sequence break mode off (lsm)
+		// the request is kept until esm, that needs no message.
+		why = !pdp->sbs16 ? "ignored, machine has 1 channel (sbs 16)" :
+			!(pdp->b1 & 1<<ch) ? "ignored, channel is off (asc)" : NULL;
+		if(why && !(sbs.warned & 1<<ch))
+			printf("sbs16: request channel %o %s\n", ch, why);
+		if(why)
+			sbs.warned |= 1<<ch;
+		else
+			sbs.warned &= ~(1<<ch);
+		pdp1_backplane_break(pdp, ch);	// as isb
+		break;
+	default:
+		break;
+	}
+}
+
+// read everything the interface sent; never blocks
+static void
+sbs16_pump(PDP1 *pdp, int on)
+{
+	uint8_t buf[256];
+	int i, n;
+
+	while(sbs.fd >= 0) {
+		n = read(sbs.fd, buf, sizeof(buf));
+		if(n == 0) {
+			sbs16_drop("closed");
+			return;
+		}
+		if(n < 0) {
+			if(errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+				sbs16_drop(strerror(errno));
+			return;
+		}
+		for(i = 0; i < n; i++) {
+			if(buf[i] > 0x3F)
+				continue;	// not part of a packet
+			sbs.pkt[sbs.n++] = buf[i];
+			if(sbs.n == ESP32_PACKET_SIZE) {
+				sbs16_packet(pdp, sbs.pkt, on);
+				sbs.n = 0;
+			}
+		}
 	}
 }

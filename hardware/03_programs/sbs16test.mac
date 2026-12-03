@@ -1,0 +1,214 @@
+SBS16 TEST
+
+/ sbs16test - test for the SBS16 interface (port 7201)
+/ turns all 16 sequence break channels on. every break on
+/ channel n toggles io bit n (channel 0 = leftmost io lamp),
+/ ac counts all breaks (octal). uses no device itself, so
+/ every channel can be tested.
+/ note: the simulator's own devices use channels 1 (reader),
+/ 6 (punch), 7 (typewriter in) and 10 (typewriter out) too.
+/ channel n: the machine keeps ac, pc, io in 4n, 4n+1, 4n+2
+/ and jumps to 4n+3. every channel has its own handler, so a
+/ higher channel (lower number) may break into a lower one.
+
+/ break vectors 4n+3
+3/	jmp h0
+7/	jmp h1
+13/	jmp h2
+17/	jmp h3
+23/	jmp h4
+27/	jmp h5
+33/	jmp h6
+37/	jmp h7
+43/	jmp h10
+47/	jmp h11
+53/	jmp h12
+57/	jmp h13
+63/	jmp h14
+67/	jmp h15
+73/	jmp h16
+77/	jmp h17
+
+200/
+go,	cbs			/ clear the sequence break system
+	cla
+	dac tot
+	dac msk
+	720051		/ asc 0: channel 0 on
+	720151		/ asc 1: channel 1 on
+	720251		/ asc 2: channel 2 on
+	720351		/ asc 3: channel 3 on
+	720451		/ asc 4: channel 4 on
+	720551		/ asc 5: channel 5 on
+	720651		/ asc 6: channel 6 on
+	720751		/ asc 7: channel 7 on
+	721051		/ asc 10: channel 10 on
+	721151		/ asc 11: channel 11 on
+	721251		/ asc 12: channel 12 on
+	721351		/ asc 13: channel 13 on
+	721451		/ asc 14: channel 14 on
+	721551		/ asc 15: channel 15 on
+	721651		/ asc 16: channel 16 on
+	721751		/ asc 17: channel 17 on
+	esm			/ enter sequence break mode
+
+/ main loop: show the count in ac and the channels in io
+main,	lac tot
+	lio msk
+	jmp main
+
+/ break handlers: count, toggle the channel bit, restore ac and
+/ io, return (jmp i 4n+1 = debreak). the toggle runs with
+/ sequence breaks off (lsm), so a nested break can't lose it;
+/ esm again before the debreak, it needs sequence break mode.
+h0,	idx tot
+	lsm
+	lac msk
+	xor (400000
+	dac msk
+	esm
+	lac 0
+	lio 2
+	jmp i 1
+h1,	idx tot
+	lsm
+	lac msk
+	xor (200000
+	dac msk
+	esm
+	lac 4
+	lio 6
+	jmp i 5
+h2,	idx tot
+	lsm
+	lac msk
+	xor (100000
+	dac msk
+	esm
+	lac 10
+	lio 12
+	jmp i 11
+h3,	idx tot
+	lsm
+	lac msk
+	xor (40000
+	dac msk
+	esm
+	lac 14
+	lio 16
+	jmp i 15
+h4,	idx tot
+	lsm
+	lac msk
+	xor (20000
+	dac msk
+	esm
+	lac 20
+	lio 22
+	jmp i 21
+h5,	idx tot
+	lsm
+	lac msk
+	xor (10000
+	dac msk
+	esm
+	lac 24
+	lio 26
+	jmp i 25
+h6,	idx tot
+	lsm
+	lac msk
+	xor (4000
+	dac msk
+	esm
+	lac 30
+	lio 32
+	jmp i 31
+h7,	idx tot
+	lsm
+	lac msk
+	xor (2000
+	dac msk
+	esm
+	lac 34
+	lio 36
+	jmp i 35
+h10,	idx tot
+	lsm
+	lac msk
+	xor (1000
+	dac msk
+	esm
+	lac 40
+	lio 42
+	jmp i 41
+h11,	idx tot
+	lsm
+	lac msk
+	xor (400
+	dac msk
+	esm
+	lac 44
+	lio 46
+	jmp i 45
+h12,	idx tot
+	lsm
+	lac msk
+	xor (200
+	dac msk
+	esm
+	lac 50
+	lio 52
+	jmp i 51
+h13,	idx tot
+	lsm
+	lac msk
+	xor (100
+	dac msk
+	esm
+	lac 54
+	lio 56
+	jmp i 55
+h14,	idx tot
+	lsm
+	lac msk
+	xor (40
+	dac msk
+	esm
+	lac 60
+	lio 62
+	jmp i 61
+h15,	idx tot
+	lsm
+	lac msk
+	xor (20
+	dac msk
+	esm
+	lac 64
+	lio 66
+	jmp i 65
+h16,	idx tot
+	lsm
+	lac msk
+	xor (10
+	dac msk
+	esm
+	lac 70
+	lio 72
+	jmp i 71
+h17,	idx tot
+	lsm
+	lac msk
+	xor (4
+	dac msk
+	esm
+	lac 74
+	lio 76
+	jmp i 75
+
+tot,	0			/ breaks, all channels
+msk,	0			/ io bit n toggles on every break of channel n
+
+constants			/ literals here, not in 0-77 (break area)
+
+start go

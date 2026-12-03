@@ -117,4 +117,12 @@ void typtelnet_inject(int kind, int c);
 // in pdp1.c: request a sequence break on a channel
 void pdp1_backplane_break(PDP1 *pdp, int chan);
 
+// in pdp1.c: switch to the 16 channel sequence break system (as "sbs 16"),
+// returns 1 if it was a 1 channel system before
+int pdp1_backplane_sbs16(PDP1 *pdp);
+
+// SBS16 interface, TCP port 7201: a REQ packet requests a break on its
+// channel (firmware esp32_pdp1_sbs16_v1). Called when it connects.
+void pdp1_sbs16_init(PDP1 *pdp, int fd);
+
 #endif // PDP1_BACKPLANE_H

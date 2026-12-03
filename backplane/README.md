@@ -235,15 +235,49 @@ See `src/pdp1_backplane.h`. In short:
 - The connection stays up while POWER is off; the program flags keep the
   backplane's last reported state.
 
+## SBS16 interface (port 7201)
+
+A second, separate device: a WT32-ETH01 with one MCP23S17 brings the 16
+channels of the sequence break system (Type 120) out to 16 inputs. Every
+input that goes active requests a break on its channel, exactly like `isb`.
+It runs next to the backplane, on its own TCP port **7201**.
+
+- Firmware: `firmware/esp32_pdp1_sbs16_v1.ino` (copy it into a folder of the
+  same name before flashing). Same SPI wiring as the backplane (SCK 14,
+  MISO 2, MOSI 15, CS 4, INTA -> IO5), MCP address 0, LEDs on 32/33.
+- Inputs: 1-8 = GPA0-7 = channel 0-7, 9-16 = GPB0-7 = channel 10-17 (octal).
+  Active high with a pull-down on every input (`ACTIVE_HIGH_MASK`), one
+  request per rising edge, 5 ms debounce, short pulses are caught by INTCAP.
+- When the interface connects, the simulator switches to the 16 channel
+  system (as `sbs 16` on port 1040) and prints it on its console. A request
+  on a channel that is off (`asc` missing) is dropped, as on the real
+  machine; the console says so once per channel. With sequence break mode
+  off the request waits for `esm`.
+- One request flip-flop per channel, as on the Type 120: requests that come
+  faster than the program takes the break count once.
+- The simulator's own devices use channels 1 (reader), 6 (punch),
+  7 (typewriter in) and 10 (typewriter out) as well.
+- `tools/sbs16_monitor.py` stands in for the simulator on port 7201 and shows
+  every packet - for checking the wiring (stop the simulator first).
+- Test program `hardware/03_programs/sbs16test.mac` (`.rim`): turns all 16
+  channels on; every break on channel n toggles IO bit n (channel 0 = leftmost
+  IO lamp), AC counts all breaks. It uses no device itself.
+
+Protocol, ESP32 -> PDP-1, 8 byte packets, all bytes <= 0x3F: `01 v` HELLO
+(firmware version), `02 ch n` REQ (channel 0-15, counter), `03 a b c`
+STATE (active inputs, 6/6/4 bits). PDP-1 -> ESP32: nothing yet.
+
 ## Files
 
 - `src/pdp1_backplane.c`, `src/pdp1_backplane.h` - backplane driver, copied into
   `src/blincolnlights/pdp1/`. Edit them here, then `install.sh --recompile`.
 - `blincolnlights-backplane.patch` - the hooks in `main.c`, `pdp1.c`,
-  `pdp1.h` and `Makefile` of the simulator.
+  `pdp1.h` and `Makefile` of the simulator (ports 7200 and 7201).
 - `apply_backplane.sh` - applies / reverts / checks the above (`--revert`, `--check`).
 - `devices/*.ini` - device configuration, read at runtime.
 - `firmware/esp32_pdp1_backplane_v2.ino` - ESP32 firmware v2.
+- `firmware/esp32_pdp1_sbs16_v1.ino` - firmware of the SBS16 interface.
+- `tools/sbs16_monitor.py` - shows what the SBS16 interface sends (port 7201).
 
 The submodule `src/blincolnlights` itself stays the unmodified upstream
 version; the mod is applied on top of it at install time.
